@@ -43,6 +43,7 @@
   const cardStreams        = document.getElementById('cardStreams');
   
   const toggleMyMic        = document.getElementById('toggleMyMic');
+  const toggleCaptureChat  = document.getElementById('toggleCaptureChat');
   const toggleVoices       = document.getElementById('toggleVoices');
   const toggleVips         = document.getElementById('toggleVips');
   const toggleStreams      = document.getElementById('toggleStreams');
@@ -532,6 +533,7 @@
       'meetBudyTracks', 'meetBudyVips', 'meetBudyAdvanceMode',
       'meetBudyToggleMyMic', 'meetBudyToggleVoices',
       'meetBudyToggleVips',  'meetBudyToggleStreams',
+      'meetBudyCaptureChat',
       DISCLAIMER_ACKNOWLEDGED_KEY,
     ];
     chrome.storage.local.get(KEYS, (data) => {
@@ -543,6 +545,7 @@
 
       // ── Restore toggle states; Voices & Streams default to ON ──────────
       toggleMyMic.checked   = data.meetBudyToggleMyMic  ?? false;
+      toggleCaptureChat.checked = data.meetBudyCaptureChat === true;
       toggleVoices.checked  = data.meetBudyToggleVoices  !== undefined ? data.meetBudyToggleVoices  : true;
       toggleVips.checked    = data.meetBudyToggleVips    ?? false;
       toggleStreams.checked  = data.meetBudyToggleStreams  !== undefined ? data.meetBudyToggleStreams  : true;
@@ -570,6 +573,7 @@
   // ─── Recording UI Updates ───────────────────────────────────────────────
   function enterRecordingUI(existingStartTime = null) {
     isRecording = true;
+    toggleCaptureChat.disabled = true;
     btnRecord.className = 'btn-record-circle recording';
     btnRecord.title = 'Stop Recording';
     btnRecord.removeAttribute('disabled');
@@ -588,6 +592,7 @@
 
   function exitRecordingUI() {
     isRecording = false;
+    toggleCaptureChat.disabled = false;
     activeRecordingId = null;
     activeRecordingContextId = null;
     activeRecordingTabId = null;
@@ -786,6 +791,7 @@
       case 'error':
         setMsg(`❌ ${message || payload.message}`, 'error');
         if (isRecording) exitRecordingUI();
+        toggleCaptureChat.disabled = false;
         resetTimer();
         btnRecord.removeAttribute('disabled');
         break;
@@ -815,8 +821,10 @@
         setMsg('Starting recording…', 'info');
         syncTracksWithTab(); // send final tracks config
         syncVipsWithTab(); // send final VIPs list
-        chrome.runtime.sendMessage({ type: 'START_RECORDING' }, (resp) => {
+        toggleCaptureChat.disabled = true;
+        chrome.runtime.sendMessage({ type: 'START_RECORDING', captureChat: toggleCaptureChat.checked }, (resp) => {
           if (chrome.runtime.lastError || !resp?.ok) {
+            toggleCaptureChat.disabled = false;
             btnRecord.removeAttribute('disabled');
             setMsg('❌ Could not start recording: ' + (resp?.error || 'make sure Google Meet is open'), 'error');
           }
@@ -955,6 +963,9 @@
     }
 
     // Toggle Switches change listeners
+    toggleCaptureChat.addEventListener('change', () => {
+      chrome.storage.local.set({ meetBudyCaptureChat: toggleCaptureChat.checked });
+    });
     toggleMyMic.addEventListener('change', () => handleToggleChange('MY_MIC', toggleMyMic));
     toggleVoices.addEventListener('change', () => handleToggleChange('VOICES', toggleVoices));
     toggleVips.addEventListener('change', () => handleToggleChange('VIPS', toggleVips));

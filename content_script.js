@@ -41,6 +41,8 @@
   let combineInProgress = false;
   let activeCombine = null;
   let startRequested = null;
+  let chatRequestedFor = null;
+  let activeChat = null;
   let startDispatched = false;
   let ownTabId = null;
   const bridgeInstanceId = 'bridge_' + Date.now() + '_' + Math.random().toString(36).slice(2);
@@ -230,6 +232,7 @@
         const abandoned = startRequested;
         pendingPageCommands = [];
         startRequested = null;
+        chatRequestedFor = null;
         if (abandoned) cleanupJob(abandoned).catch(() => {});
         toPopup('STATUS', { state: 'error', message: 'Recorder injection failed. Reload the Meet tab or retry Rescan.' });
         return;
@@ -327,6 +330,100 @@
     } finally { if (!scheduled) dispose(); }
   }
 
+  // Meet renders classic chat messages in the same document as its composer.
+  // Keep this in the isolated world so message content never enters page events or logs.
+  const CHAT_COMPOSER = 'textarea[aria-label*="message" i], textarea[placeholder*="message" i], [contenteditable="true"][aria-label*="message" i], textarea[jsname]';
+  const CHAT_ROW = '[data-message-id]';
+  const CHAT_LIMIT = 10_000;
+
+  function scanChat(chat, now = Date.now()) {
+    if (chat.limited || chat.stopped) return;
+    const composer = Array.from(document.querySelectorAll(CHAT_COMPOSER)).find(node => node.getClientRects().length);
+    const collect = composer && composer === chat.composer && chat.pausedAt === null;
+    chat.composer = composer;
+    if (!composer) return;
+
+    // Stop at the first container shared by the composer and the message list.
+    let panel = composer.parentElement;
+    while (panel && panel !== document.body && !panel.querySelector(CHAT_ROW)) panel = panel.parentElement;
+    if (!panel || panel === document.body) return;
+    for (const row of panel.querySelectorAll(CHAT_ROW)) {
+      const id = row.getAttribute('data-message-id');
+      if (!id || row.parentElement?.closest(CHAT_ROW) || chat.seen.has(id)) continue;
+      const text = (row.querySelector('[data-message-text]') || row).innerText?.trim();
+      if (!text) continue;
+      if (chat.seen.size >= CHAT_LIMIT || (collect && chat.characters + text.length > 2_000_000)) {
+        chat.limited = true;
+        clearTimeout(chat.timer);
+        return;
+      }
+      chat.seen.add(id);
+      if (!collect) continue;
+      const sender = row.closest('[data-sender-name]')?.getAttribute('data-sender-name')?.trim()
+        || row.querySelector('[data-sender-name]')?.getAttribute('data-sender-name')?.trim()
+        || 'Unknown sender';
+      chat.messages.push({
+        elapsed: Math.max(0, now - chat.startedAt - chat.pausedMs),
+        observedAt: now,
+        sender: sender.slice(0, 256),
+        text,
+      });
+      chat.characters += text.length;
+    }
+  }
+
+  function startChat(recordingId, startedAt) {
+    const chat = { recordingId, startedAt, pausedAt: null, pausedMs: 0, seen: new Set(), messages: [], characters: 0 };
+    activeChat = chat;
+    const tick = () => {
+      scanChat(chat);
+      if (!chat.limited && !chat.stopped) chat.timer = setTimeout(tick, 500);
+    };
+    tick();
+  }
+
+  function stopChat(chat) {
+    chat.stopped = true;
+    clearTimeout(chat.timer);
+    chat.composer = null;
+    chat.seen.clear();
+  }
+
+  function recordingTimestamp(time) {
+    return new Date(time || Date.now()).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  }
+
+  function downloadChat(chat, stoppedAt, filename) {
+    const messages = chat.messages.filter(message => message.observedAt <= stoppedAt);
+    if (!messages.length && !chat.limited) return;
+    const escape = value => value.replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
+    const timestamp = elapsed => {
+      const seconds = Math.floor(elapsed / 1000);
+      return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(part => String(part).padStart(2, '0')).join(':');
+    };
+    const rows = messages.map(({ elapsed, sender, text }) =>
+      `<li><header><strong>${escape(sender)}</strong><time>${timestamp(elapsed)}</time></header><p>${escape(text)}</p></li>`).join('\n');
+    const html = `<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>In-call chat · Meet Budy</title>
+<style>
+:root{color-scheme:dark;background:#171921;color:#f5f3fa;font:16px/1.55 system-ui,sans-serif}
+body{max-width:42rem;margin:2rem auto;padding:0 1.25rem}
+h1{margin-bottom:.25rem} body>p,time{color:#bbb6ca} time{font-variant-numeric:tabular-nums}
+ol{padding:0;border:1px solid #444052;border-radius:.75rem;overflow:hidden;list-style:none}
+li{background:#21212b;padding:1rem 1.25rem} li+li{border-top:1px solid #444052}
+header{display:flex;justify-content:space-between;gap:1rem;color:#ddcbff}
+strong,p{overflow-wrap:anywhere} li p{white-space:pre-wrap;margin:.35rem 0 0}
+</style>
+<h1>In-call chat</h1>
+<p>${messages.length} ${messages.length === 1 ? 'message' : 'messages'} · Timestamps show elapsed recording time.</p>
+${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
+<ol>${rows}</ol></html>`;
+    downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), filename);
+  }
+
   async function assembleAndDownload(recordingId, mimeType, opts = {}) {
     const { fileLabel = '', fixDuration = true, silentEmpty = false, keepChunks = false, startTime = recordingStartTime, signal } = opts;
     const status = payload => toPopup('STATUS', { ...payload, scope: 'job', recordingId });
@@ -367,7 +464,7 @@
         status({ state: 'metadata_warning', message: 'Metadata repair failed; saving original bytes and retaining recovery data: ' + error.message });
       }
     }
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const ts = recordingTimestamp(startTime);
     const safeLabel = fileLabel ? `_${fileLabel.replace(/[^a-z0-9-_]+/gi, '-')}` : '';
     const filename  = `meet-recording-${ts}${safeLabel}.${ext}`;
 
@@ -650,6 +747,10 @@
           savePendingCombine({ recordingId: currentRecordingId, mimeType: data?.mimeType || 'video/webm', state: 'recording', secondaries: [], createdAt: Date.now(), startTime: data?.startTime || Date.now() }).catch(error => toPopup('STATUS', { scope: 'job', recordingId: contextRecordingId, state: 'error', message: 'Recording recovery catalog failed: ' + error.message }));
           lastMimeType       = data?.mimeType || 'video/webm';
           recordingStartTime = data?.startTime || Date.now();
+          if (chatRequestedFor && chatRequestedFor === currentRecordingId) {
+            chatRequestedFor = null;
+            startChat(currentRecordingId, recordingStartTime);
+          }
           broadcastRecordingState(true, false);
           toPopup('STATUS', {
             state:     'recording',
@@ -664,6 +765,10 @@
           break;
 
         case 'RECORDING_PAUSED':
+          if (activeChat?.recordingId === contextRecordingId && activeChat.pausedAt === null) {
+            scanChat(activeChat);
+            activeChat.pausedAt = Date.now();
+          }
           broadcastRecordingState(true, true);
           toPopup('STATUS', {
             state: 'paused',
@@ -675,6 +780,12 @@
           break;
 
         case 'RECORDING_RESUMED':
+          if (activeChat?.recordingId === contextRecordingId && activeChat.pausedAt !== null) {
+            const now = Date.now();
+            scanChat(activeChat, now);
+            activeChat.pausedMs += now - activeChat.pausedAt;
+            activeChat.pausedAt = null;
+          }
           broadcastRecordingState(true, false);
           toPopup('STATUS', {
             state: 'recording',
@@ -692,6 +803,16 @@
           const stoppedAt = data?.stoppedAt || Date.now();
           const secondaries = Array.isArray(data?.secondaries) ? data.secondaries : [];
           if (!rid) break;
+          if (activeChat?.recordingId === rid) {
+            const chat = activeChat;
+            activeChat = null;
+            stopChat(chat);
+            try {
+              downloadChat(chat, stoppedAt, `meet-recording-${recordingTimestamp(started)}_chat.html`);
+            } catch (error) {
+              toPopup('STATUS', { scope: 'job', recordingId: rid, state: 'error', message: 'Chat transcript download failed: ' + error.message });
+            }
+          }
           // Retire only this session's bridge state before asynchronous assembly.
           broadcastRecordingState(false, false, rid);
           if (currentRecordingId === rid) {
@@ -737,6 +858,9 @@
           const abandoned = startRequested;
           broadcastRecordingState(false, false);
           startRequested = null;
+          chatRequestedFor = null;
+          if (activeChat) stopChat(activeChat);
+          activeChat = null;
           currentRecordingId = null;
           chunkCount         = 0;
           totalBytes         = 0;
@@ -785,6 +909,7 @@
         if (currentRecordingId || startRequested || recoveryScan) { sendResponse({ ok: false, error: 'Recorder is busy' }); break; }
         const id = 'rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
         startRequested = id;
+        chatRequestedFor = message.captureChat === true ? id : null;
         startDispatched = false;
         savePendingCombine({ recordingId: id, mimeType: 'video/webm', secondaries: [], state: 'preparing', createdAt: Date.now(), nextPromptAt: 0 })
           .then(() => {
@@ -798,6 +923,10 @@
       }
 
       case 'STOP_RECORDING':
+        if (activeChat) {
+          scanChat(activeChat);
+          stopChat(activeChat);
+        }
         if (startRequested && !startDispatched) startRequested = null;
         sendCmd('STOP');
         sendResponse({ ok: true });

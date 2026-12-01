@@ -31,6 +31,12 @@ After updating the source, reload the extension in `chrome://extensions` and har
 
 Muting your microphone inside Meet prevents it from sending your voice. Meet Budy does not acquire a separate microphone stream. Recording mute controls do not mute what other meeting participants hear.
 
+## In-call chat
+
+Turn on **Capture in-call chat** before starting a recording and keep the classic Meet chat panel open. With permission from the meeting participants, Meet Budy collects new messages shown in that panel during active recording. Stopping the recording downloads a local `_chat.html` file beside the video when messages were captured. It shows sender names when Meet exposes them and elapsed recording timestamps.
+
+Capture starts from the current chat view and skips messages from before recording, pauses, and chat history loaded when the panel reopens. Embedded continuous Google Chat and chat transcript recovery after closing or reloading the tab are outside this capture flow.
+
 ## Participant names and photos
 
 At recording startup, Meet Budy scans available participant metadata and begins loading profile photos before capture. During recording it refreshes identities independently of speech, including while presenting or paused. New tiles, later names/photos, and changes to existing media bindings update the cache. Stopping releases the session's refresh work and cached speaker state.

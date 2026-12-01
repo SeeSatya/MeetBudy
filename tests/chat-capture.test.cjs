@@ -1,0 +1,93 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { environment } = require('./fixtures/extension-runtime.cjs');
+
+function meetChat(e) {
+  const rows = [];
+  let composer;
+  const panel = {
+    querySelector: () => rows[0],
+    querySelectorAll: () => rows,
+  };
+  e.document.document.querySelectorAll = () => composer ? [composer] : [];
+  const open = () => { composer = { parentElement: panel, getClientRects: () => [1] }; };
+  open();
+  return {
+    open,
+    close() { composer = null; },
+    add(id, sender, text) {
+      rows.push({
+        parentElement: { closest: () => null },
+        getAttribute: () => id,
+        closest: () => sender ? { getAttribute: () => sender } : null,
+        querySelector: selector => selector === '[data-message-text]' ? { innerText: text } : null,
+      });
+    },
+  };
+}
+
+async function start(e, captureChat) {
+  await e.page('INJECTED');
+  assert.equal((await e.group.dispatch({ type: 'START_RECORDING', captureChat })).ok, true);
+  const recordingId = e.posts.findLast(post => post.cmd === 'START').recordingId;
+  const session = { recordingId, startTime: e.time.now() };
+  await e.page('RECORDING_STARTED', session);
+  return session;
+}
+
+const htmlDownloads = e => [...e.urls.values()].filter(blob => blob.type.startsWith('text/html'));
+
+test('chat export follows recording lifecycle, deduplicates rows and escapes messages', async () => {
+  const e = environment();
+  const chat = meetChat(e);
+  chat.add('history', 'Maya', 'Before recording');
+  const session = await start(e, true);
+  await e.time.advance(1000);
+  chat.add('first', 'Maya Rao', 'Can we align on the next steps for the rollout?');
+  await e.time.advance(500);
+  chat.add('first', 'Maya Rao', 'Can we align on the next steps for the rollout?');
+  await e.page('RECORDING_PAUSED', session);
+  chat.add('paused', 'Alex', 'Private while paused');
+  await e.time.advance(2500);
+  await e.page('RECORDING_RESUMED', session);
+  chat.close();
+  await e.time.advance(500);
+  chat.add('hidden', 'Maya', 'Hidden while closed');
+  chat.open();
+  await e.time.advance(500);
+  chat.add('second', 'Alex Chen', 'Yes — I’ll share the updated plan after this call.');
+  chat.add('unsafe', '<Unknown & co>', '<script>alert(1)</script>');
+  assert.equal((await e.command('STOP_RECORDING'))[0].ok, true);
+  const stoppedAt = e.time.now();
+  chat.add('after', 'Maya', 'After stop');
+  await e.time.advance(1000);
+  e.seed(session.recordingId);
+  await e.page('RECORDING_STOPPED', { ...session, stoppedAt });
+
+  assert.equal(htmlDownloads(e).length, 1);
+  const html = await htmlDownloads(e)[0].text();
+  assert.match(html, /Maya Rao<\/strong><time>00:00:01/);
+  assert.match(html, /Alex Chen<\/strong><time>00:00:02/);
+  assert.equal(html.match(/next steps/g).length, 1);
+  assert.match(html, /&lt;Unknown &amp; co&gt;/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /Before recording|Private while paused|Hidden while closed|After stop|<script>/);
+  assert.doesNotMatch(JSON.stringify(e.sent), /next steps|updated plan/);
+  const files = e.document.all.map(node => node.download).filter(Boolean);
+  assert.equal(files.find(name => name.endsWith('_chat.html')).split('_chat')[0],
+    files.find(name => name.includes('_full.')).split('_full')[0]);
+});
+
+test('opted-out and empty recordings produce no chat file', async () => {
+  const e = environment();
+  const chat = meetChat(e);
+  const optedOut = await start(e);
+  chat.add('opted-out', 'Maya', 'Recorder preference was off');
+  await e.time.advance(500);
+  await e.page('RECORDING_STOPPED', optedOut);
+  assert.equal(htmlDownloads(e).length, 0);
+  const empty = await start(e, true);
+  await e.page('RECORDING_STOPPED', empty);
+  assert.equal(htmlDownloads(e).length, 0);
+});
