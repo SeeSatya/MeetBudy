@@ -359,18 +359,35 @@
     return null;
   }
 
+  const CHAT_CONTROLS = 'button, [role="button"], [role="menu"], [role="menuitem"], [role="tooltip"]';
+  const OWN_CHAT = '[data-is-own-message="true"], [data-is-self="true"], [data-is-outgoing="true"], [data-sender-is-self="true"]';
+
+  function chatText(row) {
+    const content = row.matches('[data-message-text]') ? row : row.querySelector('[data-message-text]');
+    const body = content || row;
+    const excluded = content ? CHAT_CONTROLS : CHAT_CONTROLS + ', ' + CHAT_AUTHOR + ', time, [data-message-timestamp]';
+    if (!body.querySelector(excluded)) return body.innerText?.trim();
+    const copy = body.cloneNode(true);
+    copy.querySelectorAll(excluded).forEach(node => node.remove());
+    // A detached clone has no layout for innerText, so preserve explicit breaks.
+    copy.querySelectorAll('br').forEach(node => node.replaceWith('\n'));
+    copy.querySelectorAll('div, p, li').forEach(node => node.append('\n'));
+    return copy.textContent.trim();
+  }
+
   function chatProfile(row, panel) {
-    let id = '', sender = '', avatarUrl = null;
+    let id = '', sender = '', avatarUrl = null, self = false;
     // Grouped layouts can have one author header for several message rows.
     const directHeader = CHAT_AUTHOR.split(', ').map(selector => ':scope > ' + selector).join(', ');
     for (let node = row; node && node !== panel; node = node.parentElement) {
+      self ||= node.matches(OWN_CHAT);
       id ||= node.getAttribute('data-sender-id') || node.getAttribute('data-author-id');
       const header = node.querySelector(node === row ? CHAT_AUTHOR : directHeader);
       sender ||= profileName(node.matches(CHAT_AUTHOR) ? node : header);
       if (node === row || sender) avatarUrl ||= profilePhoto(node);
       if (sender) break;
     }
-    return { id, sender, avatarUrl };
+    return { id, sender, avatarUrl, self: self || /^you$/i.test(sender) };
   }
 
   function resolveChatProfiles(messages) {
@@ -393,8 +410,8 @@
         message.sender ||= matches[0].sender;
         message.avatarUrl ||= matches[0].avatarUrl;
       }
-      if (/^you$/i.test(message.sender) && accountName) {
-        message.sender = accountName;
+      if (message.self) {
+        if (!message.sender || /^you$/i.test(message.sender)) message.sender = accountName || 'You';
         message.avatarUrl ||= profilePhoto(account);
       }
     }
@@ -429,7 +446,7 @@
     for (const row of panel.querySelectorAll(CHAT_ROW)) {
       const id = row.getAttribute('data-message-id');
       if (!id || row.closest('[data-pending="true"]') || row.parentElement?.closest(CHAT_ROW) || chat.seen.has(id)) continue;
-      const text = (row.querySelector('[data-message-text]') || row).innerText?.trim();
+      const text = chatText(row);
       if (!text) continue;
       if (chat.seen.size >= CHAT_LIMIT || (collect && chat.characters + text.length > 2_000_000)) {
         chat.limited = true;
@@ -443,6 +460,7 @@
         elapsed: Math.max(0, now - chat.startedAt - chat.pausedMs),
         observedAt: now,
         id: profile.id,
+        self: profile.self,
         sender: profile.sender.slice(0, 256),
         avatarUrl: profile.avatarUrl,
         text,

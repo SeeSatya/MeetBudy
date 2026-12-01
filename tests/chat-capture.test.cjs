@@ -27,23 +27,38 @@ function meetChat(e) {
           selector.startsWith('img') ? { src: avatar } : null,
       });
     },
-    add(id, sender, text, pending = false, senderId = null) {
+    account(name, avatar) {
+      e.document.document.querySelector = () => ({
+        getAttribute: () => 'Google Account: ' + name + ' (email@example.test)',
+        querySelector: () => ({ src: avatar }),
+      });
+    },
+    add(id, sender, text, pending = false, senderId = null, controls = null) {
       const group = {
         parentElement: panel,
         getAttribute: attr => attr === 'data-sender-name' ? sender : attr === 'data-sender-id' ? senderId : null,
-        matches: () => !!sender,
+        matches: selector => selector.includes("data-sender-name") && !!sender,
         querySelector: () => null,
         closest: () => null,
       };
       const row = {
         parentElement: group,
-        matches: () => false,
+        matches: selector => selector.includes("data-is-own-message") && !!controls?.self,
+        innerText: controls ? text + "\\n" + controls.label : text,
         getAttribute: attr => attr === 'data-message-id' ? id : null,
         closest(selector) {
           if (selector === '[data-pending="true"]') return pending ? row : null;
           return sender ? { getAttribute: () => sender } : null;
         },
-        querySelector: selector => selector === '[data-message-text]' ? { innerText: text } : null,
+        querySelector: selector => selector === '[data-message-text]' && !controls
+          ? { innerText: text, querySelector: () => null }
+          : selector.startsWith('button,') && controls ? {} : null,
+        cloneNode() {
+          const copy = { textContent: row.innerText };
+          copy.querySelectorAll = selector => selector.startsWith('button,')
+            ? [{ remove() { copy.textContent = text; } }] : [];
+          return copy;
+        },
       };
       rows.push(row);
       return () => { pending = false; };
@@ -135,4 +150,26 @@ test('opted-out and empty recordings produce no chat file', async () => {
   await e.page('RECORDING_STOPPED', empty);
   assert.equal(htmlDownloads(e).length, 0);
   assert.ok(e.sent.some(message => message.type === 'LOG' && /No chat messages captured/.test(message.payload.text)));
+});
+
+test('strips row controls while preserving literal chat text and only attributing proven self messages', async () => {
+  const e = environment();
+  const chat = meetChat(e);
+  chat.account('Local Name', 'https://lh3.googleusercontent.com/local');
+  const session = await start(e, true);
+  chat.add('mine', null, 'Pin message is my literal text', false, null, { label: 'Pin message', self: true });
+  chat.add('unresolved', null, 'Someone else', false, null, { label: 'Pin message' });
+  await e.time.advance(500);
+  await e.command('STOP_RECORDING');
+  e.seed(session.recordingId);
+  await e.page('RECORDING_STOPPED', session);
+
+  const html = await htmlDownloads(e)[0].text();
+  assert.match(html, /local"><strong>Local Name<\/strong>.*Pin message is my literal text/);
+  assert.match(html, /Unknown sender<\/strong>.*Someone else/);
+  assert.equal((html.match(/Pin message/g) || []).length, 1);
+  const video = [...e.urls.values()].find(blob => blob.type === 'video/x-matroska');
+  const bytes = Buffer.from(await video.arrayBuffer()).toString();
+  assert.match(bytes, /Local Name.*Pin message is my literal text/);
+  assert.equal((bytes.match(/Pin message/g) || []).length, 1);
 });
