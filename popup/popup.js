@@ -41,6 +41,7 @@
   const cardVoices         = document.getElementById('cardVoices');
   const cardVips           = document.getElementById('cardVips');
   const cardStreams        = document.getElementById('cardStreams');
+  const cardCaptureChat    = document.getElementById('cardCaptureChat');
   
   const toggleMyMic        = document.getElementById('toggleMyMic');
   const toggleCaptureChat  = document.getElementById('toggleCaptureChat');
@@ -460,6 +461,7 @@
     cardVoices.classList.toggle('active', toggleVoices.checked);
     cardVips.classList.toggle('active', toggleVips.checked);
     cardStreams.classList.toggle('active', toggleStreams.checked);
+    cardCaptureChat.classList.toggle('active', toggleCaptureChat.checked);
     
     // VOICEs dependency
     if (toggleVoices.checked) {
@@ -964,6 +966,7 @@
 
     // Toggle Switches change listeners
     toggleCaptureChat.addEventListener('change', () => {
+      syncCardStyles();
       chrome.storage.local.set({ meetBudyCaptureChat: toggleCaptureChat.checked });
     });
     toggleMyMic.addEventListener('change', () => handleToggleChange('MY_MIC', toggleMyMic));
