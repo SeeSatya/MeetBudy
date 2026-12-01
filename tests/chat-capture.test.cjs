@@ -11,16 +11,34 @@ function meetChat(e) {
     querySelectorAll: () => rows,
   };
   const otherComposer = { parentElement: { querySelector: () => null }, getClientRects: () => [1] };
-  e.document.document.querySelectorAll = () => composer ? [otherComposer, composer] : [otherComposer];
+  const roster = [];
+  e.document.document.querySelector = () => null;
+  e.document.document.querySelectorAll = selector => selector === '[data-participant-id]' ? roster :
+    composer ? [otherComposer, composer] : [otherComposer];
   const open = () => { composer = { id: 'chatTextInput', parentElement: panel, getClientRects: () => [1] }; };
   open();
   return {
     open,
     close() { composer = null; },
-    add(id, sender, text, pending = false) {
+    participant(id, name, avatar) {
+      roster.push({
+        getAttribute: attr => attr === 'data-participant-id' ? id : null,
+        querySelector: selector => selector.includes('data-participant-name') ? { getAttribute: () => name } :
+          selector.startsWith('img') ? { src: avatar } : null,
+      });
+    },
+    add(id, sender, text, pending = false, senderId = null) {
+      const group = {
+        parentElement: panel,
+        getAttribute: attr => attr === 'data-sender-name' ? sender : attr === 'data-sender-id' ? senderId : null,
+        matches: () => !!sender,
+        querySelector: () => null,
+        closest: () => null,
+      };
       const row = {
-        parentElement: { closest: () => null },
-        getAttribute: () => id,
+        parentElement: group,
+        matches: () => false,
+        getAttribute: attr => attr === 'data-message-id' ? id : null,
         closest(selector) {
           if (selector === '[data-pending="true"]') return pending ? row : null;
           return sender ? { getAttribute: () => sender } : null;
@@ -50,7 +68,8 @@ test('chat export follows recording lifecycle, deduplicates rows and escapes mes
   chat.add('history', 'Maya', 'Before recording');
   const session = await start(e, true);
   await e.time.advance(1000);
-  chat.add('first', 'Maya Rao', 'Can we align on the next steps for the rollout?');
+  chat.participant('maya-id', 'Maya Rao', 'https://lh3.googleusercontent.com/maya');
+  chat.add('first', null, 'Can we align on the next steps for the rollout?', false, 'maya-id');
   await e.time.advance(500);
   chat.add('first', 'Maya Rao', 'Can we align on the next steps for the rollout?');
   await e.page('RECORDING_PAUSED', session);
@@ -68,11 +87,12 @@ test('chat export follows recording lifecycle, deduplicates rows and escapes mes
   const stoppedAt = e.time.now();
   chat.add('after', 'Maya', 'After stop');
   await e.time.advance(1000);
-  e.seed(session.recordingId);
+  e.seed(session.recordingId, 2, { scale: 2000000 });
   await e.page('RECORDING_STOPPED', { ...session, stoppedAt });
 
   assert.equal(htmlDownloads(e).length, 1);
   const html = await htmlDownloads(e)[0].text();
+  assert.match(html, /<img alt="" referrerpolicy="no-referrer" src="https:\/\/lh3\.googleusercontent\.com\/maya">/);
   assert.match(html, /Maya Rao<\/strong><time>00:00:01/);
   assert.match(html, /Alex Chen<\/strong><time>00:00:02/);
   assert.equal(html.match(/next steps/g).length, 1);
@@ -82,7 +102,9 @@ test('chat export follows recording lifecycle, deduplicates rows and escapes mes
   assert.doesNotMatch(JSON.stringify(e.sent), /next steps|updated plan/);
   const files = e.document.all.map(node => node.download).filter(Boolean);
   assert.equal(files.find(name => name.endsWith('_chat.html')).split('_chat')[0],
-    files.find(name => name.includes('_full.')).split('_full')[0]);
+    files.find(name => name.endsWith('_full.mkv')).split('_full')[0]);
+  const video = [...e.urls.values()].find(blob => blob.type === 'video/x-matroska');
+  assert.match(Buffer.from(await video.arrayBuffer()).toString(), /S_TEXT\/ASS.*Maya Rao/s);
 });
 
 test('captures the first confirmed message in an empty chat beside another composer', async () => {

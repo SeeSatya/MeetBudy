@@ -630,3 +630,39 @@ test('Join/leave metadata and preloaded avatar caches stay bounded', async () =>
   assert.equal(e.a.participantMetadata.size, 120);
   await stop(e);
 });
+
+test('A semantic speaking marker and explicit participant name resolve a camera-off card', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio, new e.Stream([audio]));
+  const view = tile(e, 'maya', '', {avatar: avatar('Maya')});
+  view.el.setAttribute('data-display-name', 'Maya Rao');
+  const marker = e.context.document.createElement('span');
+  marker.setAttribute('data-is-speaking', 'true');
+  view.el.appendChild(marker);
+  await start(e);
+  e.a.audioLevels.set(audio.id, 0.2);
+  render(e);
+  assert.equal(card(e, audio)?.name, 'Maya Rao');
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+  await stop(e);
+});
+
+test('Speaker cards try the original Meet photo when the resized URL fails', async () => {
+  const e = setup();
+  const original = avatar('Maya');
+  const { audio } = remote(e, 'Maya', {avatar: original});
+  const starting = e.a.startRecording('original-avatar');
+  await e.settle();
+  e.a.avatarImageCache.get(normalized(original)).load(false);
+  await starting;
+  e.a.audioLevels.set(audio.id, 0.2);
+  render(e);
+  const fallback = e.a.avatarImageCache.get(original);
+  assert.equal(fallback.src, original);
+  fallback.load();
+  render(e);
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0] === fallback));
+  await stop(e);
+});

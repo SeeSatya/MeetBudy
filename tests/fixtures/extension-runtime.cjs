@@ -136,7 +136,7 @@ function environment({ group = cluster(), id = 7, mode = 'success', bootContent 
   class DateMock extends Date { static now() { return time.now(); } }
   class URLMock extends URL { static createObjectURL(blob) { const url = 'blob:fixture-' + (++urlId); urls.set(url, blob); return url; } static revokeObjectURL(url) { urls.delete(url); } }
   const context = vm.createContext({ window, document: document.document, location: { origin: 'https://meet.google.com' }, chrome,
-    Blob, Uint8Array, ArrayBuffer, DataView, Set, Map, Promise, console: quiet, Date: DateMock, Math, URL: URLMock, AbortController,
+    Blob, Uint8Array, ArrayBuffer, DataView, TextEncoder, Set, Map, Promise, console: quiet, Date: DateMock, Math, URL: URLMock, AbortController,
     indexedDB: group.db.api, IDBKeyRange: { only: x => x }, Worker, queueMicrotask,
     setTimeout: time.setTimeout, clearTimeout: time.clearTimeout, setInterval: time.setTimeout, clearInterval: time.clearTimeout,
     fetch: async (url, opts) => { if (opts?.method !== 'HEAD') { if (faults.fetch) throw new Error('fixture fetch failed'); if (faults.fetchWait) await faults.fetchWait; }

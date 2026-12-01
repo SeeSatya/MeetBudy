@@ -103,7 +103,7 @@
     );
   }
 
-  function saveChunkOnce(d, buffer) {
+  function saveChunkOnce(d, buffer, recordingId) {
     return new Promise((resolve, reject) => {
       let tx;
       try {
@@ -114,7 +114,7 @@
         return;
       }
       const store = tx.objectStore(STORE_NAME);
-      const addReq = store.add({ recordingId: currentRecordingId, data: buffer });
+      const addReq = store.add({ recordingId, data: buffer });
       addReq.onerror = () => reject(addReq.error);
       tx.oncomplete  = resolve;
       tx.onerror     = () => reject(tx.error);
@@ -122,20 +122,20 @@
     });
   }
 
-  async function saveChunk(buffer) {
+  async function saveChunk(buffer, recordingId = currentRecordingId) {
     if (!buffer || buffer.byteLength === 0) {
       console.warn('[MeetRecorder] Skipping zero-byte chunk');
       return;
     }
     let d = await openDB();
     try {
-      return await saveChunkOnce(d, buffer);
+      return await saveChunkOnce(d, buffer, recordingId);
     } catch (err) {
       if (isConnectionClosing(err)) {
         // Stale connection (extension reloaded / versionchange) — reopen once.
         console.warn('[MeetRecorder] DB connection was closing, reopening…');
         d = await openDB(true);
-        return await saveChunkOnce(d, buffer);
+        return await saveChunkOnce(d, buffer, recordingId);
       }
       console.error('[MeetRecorder] Chunk save failed:', err);
       throw err;
@@ -335,6 +335,70 @@
   const CHAT_COMPOSER = '#chatTextInput, textarea[aria-label*="message" i], textarea[placeholder*="message" i], [contenteditable="true"][aria-label*="message" i], textarea[jsname]';
   const CHAT_ROW = '[data-message-id]';
   const CHAT_LIMIT = 10_000;
+  const CHAT_SUFFIX = '__chat';
+  const CHAT_AUTHOR = '[data-sender-name], [data-author-name], [data-message-author], [data-display-name]';
+  const PROFILE_IMAGE = 'img[src*="googleusercontent.com"], img[src*="ggpht.com"]';
+
+  function profileName(node) {
+    if (!node) return '';
+    for (const attr of ['data-sender-name', 'data-author-name', 'data-display-name', 'data-message-author', 'data-participant-name', 'data-self-name']) {
+      const value = node.getAttribute(attr)?.trim();
+      if (value) return value;
+    }
+    return node.textContent?.trim() || '';
+  }
+
+  function profilePhoto(node) {
+    const img = node?.querySelector(PROFILE_IMAGE);
+    if (!img) return null;
+    try {
+      const url = new URL(img.currentSrc || img.src);
+      if (url.protocol === 'https:' && /(?:^|\.)(?:googleusercontent\.com|ggpht\.com)$/.test(url.hostname)
+          && !url.username && !url.password && !url.port) return url.href;
+    } catch (_) {}
+    return null;
+  }
+
+  function chatProfile(row, panel) {
+    let id = '', sender = '', avatarUrl = null;
+    // Grouped layouts can have one author header for several message rows.
+    const directHeader = CHAT_AUTHOR.split(', ').map(selector => ':scope > ' + selector).join(', ');
+    for (let node = row; node && node !== panel; node = node.parentElement) {
+      id ||= node.getAttribute('data-sender-id') || node.getAttribute('data-author-id');
+      const header = node.querySelector(node === row ? CHAT_AUTHOR : directHeader);
+      sender ||= profileName(node.matches(CHAT_AUTHOR) ? node : header);
+      if (node === row || sender) avatarUrl ||= profilePhoto(node);
+      if (sender) break;
+    }
+    return { id, sender, avatarUrl };
+  }
+
+  function resolveChatProfiles(messages) {
+    if (!messages.length) return;
+    const profiles = [];
+    for (const tile of document.querySelectorAll('[data-participant-id]')) {
+      const id = tile.getAttribute('data-participant-id');
+      if (!id || tile.querySelector('[data-participant-id]')) continue;
+      const label = tile.querySelector('[aria-label^="More options for"]')?.getAttribute('aria-label');
+      const sender = tile.getAttribute('data-participant-name')?.trim() || tile.getAttribute('data-display-name')?.trim() ||
+        profileName(tile.querySelector('[data-participant-name], [data-display-name], [data-self-name]'))
+        || label?.replace(/^More options for\s+|\s+Other$/gi, '').trim();
+      if (sender) profiles.push({ id, sender, avatarUrl: profilePhoto(tile) });
+    }
+    const account = document.querySelector('[aria-label*="Google Account"]');
+    const accountName = account?.getAttribute('aria-label')?.match(/Google Account:\s*([^(\n]+)/i)?.[1].trim();
+    for (const message of messages) {
+      const matches = profiles.filter(profile => message.id ? profile.id === message.id : profile.sender === message.sender);
+      if (matches.length === 1 && (!message.sender || message.sender === matches[0].sender)) {
+        message.sender ||= matches[0].sender;
+        message.avatarUrl ||= matches[0].avatarUrl;
+      }
+      if (/^you$/i.test(message.sender) && accountName) {
+        message.sender = accountName;
+        message.avatarUrl ||= profilePhoto(account);
+      }
+    }
+  }
 
   function scanChat(chat, now = Date.now()) {
     if (chat.limited || chat.stopped) return;
@@ -361,6 +425,7 @@
     const collect = composer && composer === chat.composer && chat.pausedAt === null;
     chat.composer = composer;
     if (!panel) return;
+    const firstNew = chat.messages.length;
     for (const row of panel.querySelectorAll(CHAT_ROW)) {
       const id = row.getAttribute('data-message-id');
       if (!id || row.closest('[data-pending="true"]') || row.parentElement?.closest(CHAT_ROW) || chat.seen.has(id)) continue;
@@ -373,17 +438,18 @@
       }
       chat.seen.add(id);
       if (!collect) continue;
-      const sender = row.closest('[data-sender-name]')?.getAttribute('data-sender-name')?.trim()
-        || row.querySelector('[data-sender-name]')?.getAttribute('data-sender-name')?.trim()
-        || 'Unknown sender';
+      const profile = chatProfile(row, panel);
       chat.messages.push({
         elapsed: Math.max(0, now - chat.startedAt - chat.pausedMs),
         observedAt: now,
-        sender: sender.slice(0, 256),
+        id: profile.id,
+        sender: profile.sender.slice(0, 256),
+        avatarUrl: profile.avatarUrl,
         text,
       });
       chat.characters += text.length;
     }
+    if (chat.messages.length > firstNew) resolveChatProfiles(chat.messages.slice(firstNew));
   }
 
   function startChat(recordingId, startedAt) {
@@ -407,20 +473,19 @@
     return new Date(time || Date.now()).toISOString().replace(/[:.]/g, '-').slice(0, 19);
   }
 
-  function downloadChat(chat, stoppedAt, filename) {
-    const messages = chat.messages.filter(message => message.observedAt <= stoppedAt);
-    if (!messages.length && !chat.limited) return 0;
-    const escape = value => value.replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
+  function downloadChat(messages, limited, filename) {
+    if (!messages.length && !limited) return 0;
+    const escape = value => value.replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
     const timestamp = elapsed => {
       const seconds = Math.floor(elapsed / 1000);
       return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
         .map(part => String(part).padStart(2, '0')).join(':');
     };
-    const rows = messages.map(({ elapsed, sender, text }) =>
-      `<li><header><strong>${escape(sender)}</strong><time>${timestamp(elapsed)}</time></header><p>${escape(text)}</p></li>`).join('\n');
+    const rows = messages.map(({ elapsed, sender, text, avatarUrl }) =>
+      `<li><header>${avatarUrl ? '<img alt="" referrerpolicy="no-referrer" src="' + escape(avatarUrl) + '">' : ''}<strong>${escape(sender)}</strong><time>${timestamp(elapsed)}</time></header><p>${escape(text)}</p></li>`).join('\n');
     const html = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src https://*.googleusercontent.com https://*.ggpht.com">
 <title>In-call chat · Meet Budy</title>
 <style>
 :root{color-scheme:dark;background:#171921;color:#f5f3fa;font:16px/1.55 system-ui,sans-serif}
@@ -428,19 +493,20 @@ body{max-width:42rem;margin:2rem auto;padding:0 1.25rem}
 h1{margin-bottom:.25rem} body>p,time{color:#bbb6ca} time{font-variant-numeric:tabular-nums}
 ol{padding:0;border:1px solid #444052;border-radius:.75rem;overflow:hidden;list-style:none}
 li{background:#21212b;padding:1rem 1.25rem} li+li{border-top:1px solid #444052}
-header{display:flex;justify-content:space-between;gap:1rem;color:#ddcbff}
+header{display:flex;align-items:center;gap:.65rem;color:#ddcbff}header time{margin-left:auto}
+header img{width:32px;height:32px;border-radius:50%;object-fit:cover}
 strong,p{overflow-wrap:anywhere} li p{white-space:pre-wrap;margin:.35rem 0 0}
 </style>
 <h1>In-call chat</h1>
 <p>${messages.length} ${messages.length === 1 ? 'message' : 'messages'} · Timestamps show elapsed recording time.</p>
-${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
+${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
 <ol>${rows}</ol></html>`;
     downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), filename);
     return messages.length;
   }
 
   async function assembleAndDownload(recordingId, mimeType, opts = {}) {
-    const { fileLabel = '', fixDuration = true, silentEmpty = false, keepChunks = false, startTime = recordingStartTime, signal } = opts;
+    const { fileLabel = '', fixDuration = true, silentEmpty = false, keepChunks = false, startTime = recordingStartTime, signal, chatMessages } = opts;
     const status = payload => toPopup('STATUS', { ...payload, scope: 'job', recordingId });
     status({ state: 'assembling', message: `Assembling ${fileLabel || 'recording'}…` });
 
@@ -466,13 +532,15 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
     let finalBlob = new Blob(buffers, { type: mimeType || 'video/webm' });
     let ext = mimeType?.includes('matroska') || mimeType?.includes('mkv') || mimeType?.includes('h264') ? 'mkv' : 'webm';
     let metadataWarning = null;
+    let hasSubtitles = false;
     if (fixDuration) {
       status({ state: 'assembling', message: 'Finalizing recording duration and seek index…' });
       try {
         if (!window.MeetBudyMetadata?.finalize) throw new Error('Recording metadata helper is unavailable');
-        const repaired = await window.MeetBudyMetadata.finalize(finalBlob, { signal });
+        const repaired = await window.MeetBudyMetadata.finalize(finalBlob, { signal, chatMessages });
         finalBlob = repaired.blob;
         ext = repaired.extension;
+        hasSubtitles = repaired.hasSubtitles;
       } catch (error) {
         if (signal?.aborted) throw error;
         metadataWarning = error.message;
@@ -486,6 +554,11 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
     if (signal?.aborted) throw new Error('Saved recording operation cancelled');
     downloadBlob(finalBlob, filename);
 
+    if (chatMessages?.length) {
+      toPopup('LOG', hasSubtitles
+        ? { text: 'In-call chat embedded as an ASS subtitle track.' }
+        : { level: 'warn', text: 'No chat subtitles could be embedded. Check the HTML transcript.' });
+    }
     if (!keepChunks && !metadataWarning) await clearChunks(recordingId);
 
     status({
@@ -538,7 +611,7 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
     if (operation && job.executionToken !== operation.token) throw new Error('Recording execution owner changed');
     job = await updateJob(job, { state: 'cleanup', nextPromptAt: 0 }, operation);
     // The tombstone remains until every deletion commits, including on reload.
-    const related = (await recordingIdsInDB()).filter(id => id.startsWith(job.recordingId + '__t'));
+    const related = (await recordingIdsInDB()).filter(id => id.startsWith(job.recordingId + '__t') || id === job.recordingId + CHAT_SUFFIX);
     for (const id of new Set([job.recordingId, ...(job.secondaries || []).map(sec => sec.recordingId), ...related])) await clearChunks(id);
     await jobStore('remove', { jobId: job.id, revision: job.revision });
     await loadPendingCombine();
@@ -566,8 +639,9 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
         executionToken: operation.token, documentId: bridgeInstanceId })).job;
       operation.acquired = true;
       if (operation.controller.signal.aborted) throw new Error('Combine cancelled');
+      const [chatMessages] = await waitForOperation(loadAllChunks(job.recordingId + CHAT_SUFFIX), operation);
       if (job.needsRawSave) {
-        const raw = await waitForOperation(assembleAndDownload(job.recordingId, job.mimeType, { fileLabel: 'recovered', keepChunks: true, startTime: job.startTime || null, signal: operation.controller.signal }), operation);
+        const raw = await waitForOperation(assembleAndDownload(job.recordingId, job.mimeType, { fileLabel: 'recovered', keepChunks: true, startTime: job.startTime || null, signal: operation.controller.signal, chatMessages }), operation);
         if (!raw) throw new Error('Saved recording has no main data; discard it to clear remaining tracks');
         if (raw.metadataWarning) throw new Error('Original output saved; metadata repair failed. Recovery data is retained.');
         for (const sec of job.secondaries || []) {
@@ -590,8 +664,14 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
         if (!blob?.size) throw new Error('Saved audio track is empty; raw data remains available');
         secondaries.push(blob);
       }
-      const mainExt = /matroska|mkv/.test(job.mimeType || '') ? 'mkv' : 'webm';
-      const muxBlob = await waitForOperation(operation.mux.muxToMkv(mainBlob, secondaries, mainExt, { signal: operation.controller.signal }), operation);
+      let mainExt = /matroska|mkv/.test(job.mimeType || '') ? 'mkv' : 'webm';
+      let mainInput = mainBlob;
+      if (chatMessages?.length) {
+        const finalized = await waitForOperation(window.MeetBudyMetadata.finalize(mainBlob, { signal: operation.controller.signal, chatMessages }), operation);
+        mainInput = finalized.blob;
+        mainExt = finalized.extension;
+      }
+      const muxBlob = await waitForOperation(operation.mux.muxToMkv(mainInput, secondaries, mainExt, { signal: operation.controller.signal }), operation);
       if (operation.controller.signal.aborted) throw new Error('Combine cancelled');
       const current = await getPendingJob(job);
       if (current.state !== 'combining' || current.executionToken !== operation.token) throw new Error('Combine cancelled');
@@ -661,6 +741,7 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
       const known = new Set(jobs.filter(job => job.origin === location.origin).map(job => job.recordingId));
       const groups = new Map();
       for (const id of ids) {
+        if (id.endsWith(CHAT_SUFFIX)) continue;
         const match = /^(.*)__t(.+)$/.exec(id);
         const mainId = match ? match[1] : id;
         if (known.has(mainId)) continue;
@@ -818,13 +899,18 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
           const stoppedAt = data?.stoppedAt || Date.now();
           const secondaries = Array.isArray(data?.secondaries) ? data.secondaries : [];
           if (!rid) break;
+          let chatMessages;
           if (activeChat?.recordingId === rid) {
             const chat = activeChat;
             activeChat = null;
             stopChat(chat);
             try {
               const filename = `meet-recording-${recordingTimestamp(started)}_chat.html`;
-              const count = downloadChat(chat, stoppedAt, filename);
+              const messages = chat.messages.filter(message => message.observedAt <= stoppedAt);
+              resolveChatProfiles(messages.filter(message => !message.sender || !message.avatarUrl));
+              chatMessages = messages.map(({ elapsed, sender, text, avatarUrl }) =>
+                ({ elapsed, sender: sender || 'Unknown sender', text, avatarUrl }));
+              const count = downloadChat(chatMessages, chat.limited, filename);
               toPopup('LOG', count || chat.limited
                 ? { text: `Chat transcript download started (${count} ${count === 1 ? 'message' : 'messages'}): ${filename}` }
                 : { level: 'warn', text: 'No chat messages captured. Keep the Meet chat panel open while recording.' });
@@ -841,6 +927,11 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
           toPopup('STATUS', { scope: 'recording', state: 'stopped', recordingId: rid, message: 'Recording stopped; saving output…' });
           savingOutputs.add(rid);
           try {
+            if (chatMessages?.length) {
+              await saveChunk(chatMessages, rid + CHAT_SUFFIX).catch(error => {
+                toPopup('LOG', { level: 'warn', text: 'Could not retain chat for recovery or audio combining: ' + error.message });
+              });
+            }
             let job = await savePendingCombine({ recordingId: rid, mimeType: mime, secondaries, state: 'preparing', createdAt: Date.now(), startTime: started, stoppedAt });
             job = await updateJob(job, { mimeType: mime, secondaries, state: 'preparing', startTime: started, stoppedAt, incomplete: !!data?.incomplete, needsRawSave: true });
             if (data?.writeFailed) {
@@ -848,7 +939,7 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
               toPopup('STATUS', { scope: 'job', recordingId: rid, state: 'error', message: 'Recording storage failed. Saved chunks are retained for recovery; output may be incomplete.' });
               break;
             }
-            const main = await assembleAndDownload(rid, mime, { fileLabel: 'full', keepChunks: true, startTime: started });
+            const main = await assembleAndDownload(rid, mime, { fileLabel: 'full', keepChunks: true, startTime: started, chatMessages });
             let complete = !!main && !main.metadataWarning && !data?.incomplete;
             for (const sec of secondaries) {
               const result = await assembleAndDownload(sec.recordingId, sec.mimeType, { fileLabel: 'track-' + sec.trackId + '-' + (sec.name || 'track'), silentEmpty: true, keepChunks: true });

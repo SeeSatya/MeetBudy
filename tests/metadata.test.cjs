@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {webm,el,n,unknown,children,uint} = require('./fixtures/webm.cjs');
 const window={};
-vm.runInNewContext(fs.readFileSync(require.resolve('../webm_metadata.js'),'utf8'), {window,Blob,Uint8Array,DataView,Map,Set});
+vm.runInNewContext(fs.readFileSync(require.resolve('../webm_metadata.js'),'utf8'), {window,Blob,Uint8Array,DataView,Map,Set,TextEncoder});
 const finalize=window.MeetBudyMetadata.finalize;
 async function inspect(options) {
   const input=webm(options), result=await finalize(new Blob([input]));
@@ -53,4 +53,34 @@ test('H.264 container is honestly identified as Matroska without changing payloa
 test('Malformed and cancelled repair rejects without changing the source',async()=>{
   const source=new Blob([webm().subarray(0,20)]), before=Buffer.from(await source.arrayBuffer());await assert.rejects(finalize(source),/metadata/i);assert.deepEqual(Buffer.from(await source.arrayBuffer()),before);
   const controller=new AbortController();controller.abort();await assert.rejects(finalize(new Blob([webm()]),{signal:controller.signal}),/cancelled/i);
+});
+
+test('Embedded ASS has styled, timed packets and preserves video seek offsets', async () => {
+  const result = await finalize(new Blob([webm()]), { chatMessages: [
+    { elapsed: 1000, sender: 'Maya', text: 'One\n{\\pos(0,0)}' },
+    { elapsed: 1000, sender: 'Alex', text: 'Two' },
+    { elapsed: 2010, sender: 'Maya', text: 'At the end' },
+    { elapsed: 2030, sender: 'Maya', text: 'Outside video' },
+  ] });
+  assert.equal(result.extension, 'mkv');
+  assert.equal(result.durationMs, 2020);
+  const data = Buffer.from(await result.blob.arrayBuffer());
+  const segment = children(data)[1];
+  const body = children(data, segment.start, segment.end);
+  const track = children(children(body.find(el => el.id === 0x1654ae6b).data)[1].data);
+  assert.equal(track.find(el => el.id === 0x86).data.toString(), 'S_TEXT/ASS');
+  assert.match(track.find(el => el.id === 0x63a2).data.toString(), /Style: Chat/);
+
+  const cluster = body.filter(el => el.id === 0x1f43b675)[1];
+  const groups = children(cluster.data).filter(el => el.id === 0xa0).map(el => children(el.data));
+  assert.equal(groups.length, 2);
+  const first = groups[0][0].data;
+  assert.equal(first.readInt16BE(1), -1000);
+  assert.equal(uint(groups[0][1].data), 1010);
+  assert.equal(uint(groups[1][1].data), 10);
+  assert.match(first.subarray(4).toString(), /Maya.*One\\N.*Alex.*Two/s);
+  assert.doesNotMatch(first.subarray(4).toString(), /\\pos/);
+  const cue = children(children(body.find(el => el.id === 0x1c53bb6b).data)[1].data);
+  const relative = children(cue.find(el => el.id === 0xb7).data).find(el => el.id === 0xf0);
+  assert.equal(data[cluster.start + uint(relative.data)], 0xa3);
 });

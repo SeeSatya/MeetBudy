@@ -48,6 +48,44 @@
     }
     return children;
   }
+  const assHeader = [
+    '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1280', 'PlayResY: 720', 'WrapStyle: 0', '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    'Style: Chat,Arial,30,&H00FFFFFF,&H00FFFFFF,&H4015141C,&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,70,70,42,1',
+    '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text', '',
+  ].join('\n');
+
+  function chatCues(messages, scale) {
+    const groups = new Map();
+    const colors = ['FDC4CE', 'F4DE92', 'A5EABD', 'A8D5FF', 'F8B9EC', 'B5EAFF'];
+    // Keep literal chat content from injecting ASS override tags.
+    const plain = text => text.replace(/[\\{}]/g, char => ({ '\\': '\uff3c', '{': '\uff5b', '}': '\uff5d' })[char])
+      .replace(/\r\n?|\n/g, '\\N').replace(/[\x00-\x1f\x7f]/g, ' ');
+    for (const { elapsed, sender, text } of messages) {
+      const time = Math.floor(elapsed * 1000000 / scale);
+      let hash = 0;
+      for (const char of sender) hash = (Math.imul(hash, 31) + char.codePointAt(0)) >>> 0;
+      const line = '{\\1c&H' + colors[hash % colors.length] + '&\\b1}' + plain(sender)
+        + ':{\\rChat} ' + plain(text);
+      if (!groups.has(time)) groups.set(time, []);
+      groups.get(time).push(line);
+    }
+    const times = [...groups.keys()].sort((a, b) => a - b);
+    return times.map((time, index) => {
+      const end = Math.min(times[index + 1] ?? Infinity, time + Math.ceil(6000 * 1000000 / scale));
+      return { time, end, packet: index + ',0,Chat,,0,0,0,,' + groups.get(time).join('\\N') };
+    });
+  }
+
+  function subtitleGroup(cue, relative, end, track, encoder) {
+    const prefix = join([size(track), encodeUInt(relative & 0xffff, 2), new Uint8Array(1)]);
+    return element(0xa0, join([
+      element(0xa1, join([prefix, encoder.encode(cue.packet)])),
+      number(0x9b, end - cue.time),
+    ]));
+  }
+
   async function finalize(blob, options = {}) {
     const signal = options.signal;
     let cacheStart = -1, cache = new Uint8Array();
@@ -98,10 +136,13 @@
     const scale = uint(infoChildren.find(child => child.id === 0x2ad7b1)?.data || new Uint8Array([15, 66, 64]));
     if (!scale) fail('invalid TimestampScale');
     const trackInfo = new Map();
-    for (const entry of parseChildren(await read(tracks.start, tracks.end - tracks.start)).filter(child => child.id === 0xae)) {
+    const trackChildren = parseChildren(await read(tracks.start, tracks.end - tracks.start));
+    const usedUids = new Set();
+    for (const entry of trackChildren.filter(child => child.id === 0xae)) {
       const children = parseChildren(entry.data), value = id => children.find(child => child.id === id)?.data;
       const id = uint(value(0xd7) || new Uint8Array());
       if (!id || trackInfo.has(id)) fail('invalid track number');
+      if (value(0x73c5)) usedUids.add([...value(0x73c5)].join());
       const codec = String.fromCharCode(...(value(0x86) || []));
       trackInfo.set(id, { type: uint(value(0x83) || new Uint8Array()), codec,
         duration: value(0x23e383) ? uint(value(0x23e383)) / scale : 0 });
@@ -109,6 +150,8 @@
     const video = [...trackInfo].find(([, track]) => track.type === 1)?.[0];
     const cueTrack = video || [...trackInfo].find(([, track]) => track.type === 2)?.[0];
     if (!cueTrack) fail('no playable media tracks');
+    const subtitles = video && options.chatMessages?.length ? chatCues(options.chatMessages, scale) : [];
+    let nextSubtitle = 0;
     let duration = 0, blocks = 0;
     const cues = [], lastTimes = new Map();
     async function block(entry, timestamp, cluster, groupDuration, keyframe, cueOffset = entry.offset) {
@@ -126,6 +169,9 @@
         const count = (toc & 3) === 0 ? 1 : (toc & 3) === 3 ? (prefix[p + 4] || 0) & 63 : 2;
         tail = ms * count * 1000000 / scale;
       }
+      while (nextSubtitle < subtitles.length && subtitles[nextSubtitle].time <= time) {
+        (cluster.subtitles ??= []).push({ ...subtitles[nextSubtitle++], offset: cueOffset });
+      }
       const previous = lastTimes.get(track.value);
       if (!tail && previous !== undefined && time > previous) tail = time - previous;
       lastTimes.set(track.value, time);
@@ -139,7 +185,7 @@
       while (pos < cluster.end) {
         const child = await header(pos, cluster.end);
         if (child.unknown) fail('unsupported cluster child');
-        if (child.id === 0xe7) timestamp = uint(await read(child.start, child.end - child.start));
+        if (child.id === 0xe7) cluster.timestamp = timestamp = uint(await read(child.start, child.end - child.start));
         else if ([0xa3, 0xa0].includes(child.id)) {
           if (timestamp === null) fail('cluster has no timestamp');
           if (child.id === 0xa3) await block(child, timestamp, cluster);
@@ -160,34 +206,95 @@
       }
     }
     if (!blocks || !duration || !cues.length) fail('no complete seekable media');
+    const lastCluster = entries.findLast(entry => entry.timestamp !== undefined);
+    while (nextSubtitle < subtitles.length && subtitles[nextSubtitle].time < duration) {
+      (lastCluster.subtitles ??= []).push({ ...subtitles[nextSubtitle++], offset: lastCluster.end });
+    }
+    const hasSubtitles = nextSubtitle > 0;
+    let subtitleTrack = 1;
+    while (trackInfo.has(subtitleTrack)) subtitleTrack++;
+    let subtitleUid = subtitleTrack;
+    while (usedUids.has([...encodeUInt(subtitleUid)].join())) subtitleUid++;
+    const encoder = hasSubtitles ? new TextEncoder() : null;
+    const text = (id, value) => element(id, encoder.encode(value));
+    const newTracks = hasSubtitles && element(ID.TRACKS, join([
+      ...trackChildren.filter(child => child.id !== 0xbf).map(child => child.raw),
+      element(0xae, join([
+        number(0xd7, subtitleTrack), number(0x73c5, subtitleUid), number(0x83, 17),
+        number(0x88, 1), number(0x9c, 0), text(0x536e, 'In-call chat'), text(0x22b59c, 'und'),
+        text(0x86, 'S_TEXT/ASS'), text(0x63a2, assHeader),
+      ])),
+    ]));
     const newInfo = element(ID.INFO, join([...infoChildren.filter(child => ![0x4489, 0xbf].includes(child.id)).map(child => child.raw), float(0x4489, duration)]));
     const h264 = [...trackInfo.values()].some(track => !['V_VP8', 'V_VP9', 'V_AV1', 'A_OPUS', 'A_VORBIS'].includes(track.codec));
     const ebmlChildren = parseChildren(await read(ebml.start, ebml.end - ebml.start));
     const originalDocType = String.fromCharCode(...(ebmlChildren.find(child => child.id === 0x4282)?.data || []));
-    const matroska = h264 || originalDocType === 'matroska';
+    const matroska = hasSubtitles || h264 || originalDocType === 'matroska';
     const newEbml = element(ID.EBML, join(ebmlChildren.filter(child => child.id !== 0xbf).map(child => child.id === 0x4282 && matroska
       ? element(0x4282, new Uint8Array([... 'matroska'].map(c => c.charCodeAt(0)))) : child.raw)));
     const seek = positions => element(ID.SEEK, join([ID.INFO, ID.TRACKS, ID.CUES].map(id => element(0x4dbb,
       join([element(0x53ab, encodeUInt(id)), number(0x53ac, positions.get(id) || 0, 8)])))));
     const positions = new Map(), parts = []; let offset = seek(positions).length;
     for (const entry of entries) {
-      entry.position = offset; positions.set(entry.id, offset);
-      const part = entry.id === ID.INFO ? newInfo : entry.id === ID.CLUSTER
-        ? new Blob([encodeUInt(ID.CLUSTER), size(entry.end - entry.start), blob.slice(entry.start, entry.end)])
-        : blob.slice(entry.offset, entry.end);
+      if (entry.id === ID.CLUSTER) {
+        const clusterParts = [], after = [];
+        let start = entry.start, length = entry.end - entry.start;
+        if (entry.subtitles?.length) {
+          const first = await header(start, entry.end);
+          if (first.id === 0xbf) {
+            start = first.end;
+            entry.removed = start - entry.start;
+            length -= entry.removed;
+          }
+        }
+        for (const cue of entry.subtitles || []) {
+          const end = Math.min(cue.end, Math.ceil(duration));
+          if (end <= cue.time) continue;
+          const relative = cue.time - entry.timestamp;
+          if (relative < -32768 || relative > 32767) {
+            // Long gaps can exceed the signed Block timestamp range.
+            const standalone = element(ID.CLUSTER, join([
+              number(0xe7, cue.time), subtitleGroup(cue, 0, end, subtitleTrack, encoder),
+            ]));
+            if (relative < 0) { parts.push(standalone); offset += standalone.length; }
+            else after.push(standalone);
+            continue;
+          }
+          const group = subtitleGroup(cue, relative, end, subtitleTrack, encoder);
+          clusterParts.push(blob.slice(start, cue.offset), group);
+          (entry.insertions ??= []).push({ at: cue.offset - entry.start, length: group.length });
+          length += group.length;
+          start = cue.offset;
+        }
+        clusterParts.push(blob.slice(start, entry.end));
+        const part = new Blob([encodeUInt(ID.CLUSTER), size(length), ...clusterParts]);
+        entry.position = offset;
+        parts.push(part, ...after);
+        offset += part.size + after.reduce((total, cluster) => total + cluster.length, 0);
+        continue;
+      }
+      positions.set(entry.id, offset);
+      const part = entry.id === ID.INFO ? newInfo : entry.id === ID.TRACKS && newTracks ? newTracks : blob.slice(entry.offset, entry.end);
       parts.push(part); offset += part.size ?? part.length;
+    }
+    for (const cue of cues) {
+      cue.adjusted = cue.relative - (cue.cluster.removed || 0);
+      for (const insert of cue.cluster.insertions || []) {
+        if (insert.at > cue.relative) break;
+        cue.adjusted += insert.length;
+      }
     }
     positions.set(ID.CUES, offset);
     cues.sort((a, b) => a.time - b.time);
     const newCues = element(ID.CUES, join(cues.map(cue => element(0xbb, join([
       number(0xb3, Math.floor(cue.time)), element(0xb7, join([number(0xf7, cueTrack),
-        number(0xf1, cue.cluster.position, 8), number(0xf0, cue.relative)])),
+        number(0xf1, cue.cluster.position, 8), number(0xf0, cue.adjusted)])),
     ])))));
     const body = new Blob([seek(positions), ...parts, newCues]);
     const type = matroska ? 'video/x-matroska' : video ? 'video/webm' : 'audio/webm';
     check();
     return { blob: new Blob([newEbml, encodeUInt(ID.SEGMENT), size(body.size), body], { type }),
-      durationMs: duration * scale / 1000000, extension: matroska ? 'mkv' : 'webm', blocks, cues: cues.length };
+      durationMs: duration * scale / 1000000, extension: matroska ? 'mkv' : 'webm', blocks, cues: cues.length, hasSubtitles };
   }
   window.MeetBudyMetadata = { finalize };
 })();

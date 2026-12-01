@@ -1314,6 +1314,12 @@
   const SELF_MARKER_RE = /You're continuously framed|Backgrounds and effects|Backgrounds and visual effects|frame_person|visual_effects/;
 
   function extractNameFromTile(tile) {
+    const named = tile.querySelector('[data-participant-name], [data-display-name], [data-self-name]');
+    const exposedName = tile.getAttribute('data-participant-name') || tile.getAttribute('data-display-name') ||
+      named?.getAttribute('data-participant-name') || named?.getAttribute('data-display-name') ||
+      named?.getAttribute('data-self-name') || named?.textContent;
+    if (exposedName && isRealParticipantName(exposedName.trim())) return exposedName.trim();
+
     // First choice: "More options for <Name>" — most reliable name source
     const moreBtn = tile.querySelector('[aria-label^="More options for"], button[aria-label^="More options for"]');
     if (moreBtn) {
@@ -1349,10 +1355,12 @@
     return '';
   }
 
+  const originalAvatarUrls = new Map();
+
   function extractAvatarFromTile(tile) {
     // Prefer the higher-res image inside the tile if present; Meet ships both
     // s31 (sidebar thumbnail) and s200 (avatar bubble in the main view) variants.
-    const imgs = tile.querySelectorAll('img[src*="googleusercontent"]');
+    const imgs = tile.querySelectorAll('img[src*="googleusercontent"], img[src*="ggpht.com"]');
     if (!imgs.length) return null;
     let best = imgs[0];
     let bestSize = 0;
@@ -1362,7 +1370,14 @@
       if (size > bestSize) { bestSize = size; best = img; }
     });
     // Upgrade the chosen URL to s200 in case only a small variant was present.
-    return best.src.replace(/=s\d+/, '=s200');
+    const original = best.currentSrc || best.src;
+    const preferred = original.replace(/=s\d+/, '=s200');
+    if (original !== preferred) {
+      originalAvatarUrls.delete(preferred);
+      originalAvatarUrls.set(preferred, original);
+      if (originalAvatarUrls.size > 200) originalAvatarUrls.delete(originalAvatarUrls.keys().next().value);
+    }
+    return preferred;
   }
 
   function getMeetTiles() {
@@ -1740,6 +1755,7 @@
     if (releaseImages) {
       avatarImageCache.forEach(disposeAvatarImage);
       avatarImageCache.clear();
+      originalAvatarUrls.clear();
     }
   }
 
@@ -1855,16 +1871,13 @@
         continue;
       }
       
-      // Exclude if tile text literally says "You"
-      if (/\bYou\b/i.test(tile.textContent || '')) {
-        continue;
-      }
       
       // Meet paints the active-speaker highlight on the tile itself or a close
       // wrapper — never on deep descendants. Limit getComputedStyle to the tile
       // plus two shallow levels instead of every descendant <div>, which made this
       // O(tiles × divs) twice a second in large meetings.
-      let speaking = isElementSpeaking(tile);
+      const speakingMarker = '[data-is-speaking="true"], [data-speaking="true"], [aria-label="Speaking" i], [aria-label="Currently speaking" i]';
+      let speaking = tile.matches(speakingMarker) || !!tile.querySelector(speakingMarker) || isElementSpeaking(tile);
       if (!speaking) {
         const children = tile.children;
         outer:
@@ -1889,7 +1902,7 @@
           if (isLocalIdentity(info)) {
             continue;
           }
-          speakers.push(info);
+          speakers.push(rememberParticipant(info));
         }
       }
     }
@@ -2003,7 +2016,9 @@
     ctx.closePath();
     ctx.clip();
     
-    const img = getAvatarImage(avatarUrl);
+    const preferred = getAvatarImage(avatarUrl);
+    const fallback = originalAvatarUrls.get(avatarUrl);
+    const img = preferred || (avatarImageCache.get(avatarUrl)?.complete && fallback ? getAvatarImage(fallback) : null);
     if (img) {
       ctx.drawImage(img, x, y, size, size);
     } else {
