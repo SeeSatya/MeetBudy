@@ -363,7 +363,10 @@ test('Camera-off correlation requires repeated unambiguous speech and then refre
   const audio = new e.Track('audio'); pc.receive(audio);
   const alice = tile(e, 'alice', 'Alice', {speaking: true}); tile(e, 'bob', 'Bob');
   await start(e); e.a.audioLevels.set(audio.id, 0.2);
-  render(e); e.advanceTime(501); render(e);
+  render(e);
+  assert.equal(card(e, audio)?.name, 'Alice');
+  assert.equal(e.a.audioTrackToParticipant.has(audio.id), false);
+  e.advanceTime(501); render(e);
   assert.equal(e.a.audioTrackToParticipant.has(audio.id), false);
   e.advanceTime(501); render(e); assertIdentity(e, audio, 'Alice', null);
   alice.setAvatar(avatar('Alice')); await refresh(e);

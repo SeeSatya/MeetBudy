@@ -10,19 +10,25 @@ function meetChat(e) {
     querySelector: () => rows[0],
     querySelectorAll: () => rows,
   };
-  e.document.document.querySelectorAll = () => composer ? [composer] : [];
-  const open = () => { composer = { parentElement: panel, getClientRects: () => [1] }; };
+  const otherComposer = { parentElement: { querySelector: () => null }, getClientRects: () => [1] };
+  e.document.document.querySelectorAll = () => composer ? [otherComposer, composer] : [otherComposer];
+  const open = () => { composer = { id: 'chatTextInput', parentElement: panel, getClientRects: () => [1] }; };
   open();
   return {
     open,
     close() { composer = null; },
-    add(id, sender, text) {
-      rows.push({
+    add(id, sender, text, pending = false) {
+      const row = {
         parentElement: { closest: () => null },
         getAttribute: () => id,
-        closest: () => sender ? { getAttribute: () => sender } : null,
+        closest(selector) {
+          if (selector === '[data-pending="true"]') return pending ? row : null;
+          return sender ? { getAttribute: () => sender } : null;
+        },
         querySelector: selector => selector === '[data-message-text]' ? { innerText: text } : null,
-      });
+      };
+      rows.push(row);
+      return () => { pending = false; };
     },
   };
 }
@@ -79,6 +85,22 @@ test('chat export follows recording lifecycle, deduplicates rows and escapes mes
     files.find(name => name.includes('_full.')).split('_full')[0]);
 });
 
+test('captures the first confirmed message in an empty chat beside another composer', async () => {
+  const e = environment();
+  const chat = meetChat(e);
+  const session = await start(e, true);
+  const confirm = chat.add('first', 'Maya', 'First test message', true);
+  await e.time.advance(500);
+  confirm();
+  await e.time.advance(500);
+  await e.command('STOP_RECORDING');
+  await e.page('RECORDING_STOPPED', session);
+  const html = await htmlDownloads(e)[0].text();
+  assert.match(html, /Maya<\/strong><time>00:00:01/);
+  assert.equal(html.match(/First test message/g).length, 1);
+  assert.ok(e.sent.some(message => message.type === 'LOG' && /\(1 message\)/.test(message.payload.text)));
+});
+
 test('opted-out and empty recordings produce no chat file', async () => {
   const e = environment();
   const chat = meetChat(e);
@@ -90,4 +112,5 @@ test('opted-out and empty recordings produce no chat file', async () => {
   const empty = await start(e, true);
   await e.page('RECORDING_STOPPED', empty);
   assert.equal(htmlDownloads(e).length, 0);
+  assert.ok(e.sent.some(message => message.type === 'LOG' && /No chat messages captured/.test(message.payload.text)));
 });

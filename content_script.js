@@ -332,24 +332,38 @@
 
   // Meet renders classic chat messages in the same document as its composer.
   // Keep this in the isolated world so message content never enters page events or logs.
-  const CHAT_COMPOSER = 'textarea[aria-label*="message" i], textarea[placeholder*="message" i], [contenteditable="true"][aria-label*="message" i], textarea[jsname]';
+  const CHAT_COMPOSER = '#chatTextInput, textarea[aria-label*="message" i], textarea[placeholder*="message" i], [contenteditable="true"][aria-label*="message" i], textarea[jsname]';
   const CHAT_ROW = '[data-message-id]';
   const CHAT_LIMIT = 10_000;
 
   function scanChat(chat, now = Date.now()) {
     if (chat.limited || chat.stopped) return;
-    const composer = Array.from(document.querySelectorAll(CHAT_COMPOSER)).find(node => node.getClientRects().length);
+    const composers = Array.from(document.querySelectorAll(CHAT_COMPOSER)).filter(node => node.getClientRects().length);
+    let composer = composers.includes(chat.composer) ? chat.composer :
+      composers.find(node => node.id === 'chatTextInput') || composers[0];
+    let panel = null;
+    let nearestDistance = Infinity;
+    // The real chat composer and its rows should share a nearer container than
+    // other message fields elsewhere in the meeting.
+    for (const candidate of composers) {
+      let distance = 0;
+      for (let parent = candidate.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        if (++distance > nearestDistance) break;
+        if (!parent.querySelector(CHAT_ROW)) continue;
+        if (distance < nearestDistance || candidate === chat.composer) {
+          composer = candidate;
+          panel = parent;
+          nearestDistance = distance;
+        }
+        break;
+      }
+    }
     const collect = composer && composer === chat.composer && chat.pausedAt === null;
     chat.composer = composer;
-    if (!composer) return;
-
-    // Stop at the first container shared by the composer and the message list.
-    let panel = composer.parentElement;
-    while (panel && panel !== document.body && !panel.querySelector(CHAT_ROW)) panel = panel.parentElement;
-    if (!panel || panel === document.body) return;
+    if (!panel) return;
     for (const row of panel.querySelectorAll(CHAT_ROW)) {
       const id = row.getAttribute('data-message-id');
-      if (!id || row.parentElement?.closest(CHAT_ROW) || chat.seen.has(id)) continue;
+      if (!id || row.closest('[data-pending="true"]') || row.parentElement?.closest(CHAT_ROW) || chat.seen.has(id)) continue;
       const text = (row.querySelector('[data-message-text]') || row).innerText?.trim();
       if (!text) continue;
       if (chat.seen.size >= CHAT_LIMIT || (collect && chat.characters + text.length > 2_000_000)) {
@@ -395,7 +409,7 @@
 
   function downloadChat(chat, stoppedAt, filename) {
     const messages = chat.messages.filter(message => message.observedAt <= stoppedAt);
-    if (!messages.length && !chat.limited) return;
+    if (!messages.length && !chat.limited) return 0;
     const escape = value => value.replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
     const timestamp = elapsed => {
       const seconds = Math.floor(elapsed / 1000);
@@ -422,6 +436,7 @@ strong,p{overflow-wrap:anywhere} li p{white-space:pre-wrap;margin:.35rem 0 0}
 ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
 <ol>${rows}</ol></html>`;
     downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), filename);
+    return messages.length;
   }
 
   async function assembleAndDownload(recordingId, mimeType, opts = {}) {
@@ -808,7 +823,11 @@ ${chat.limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
             activeChat = null;
             stopChat(chat);
             try {
-              downloadChat(chat, stoppedAt, `meet-recording-${recordingTimestamp(started)}_chat.html`);
+              const filename = `meet-recording-${recordingTimestamp(started)}_chat.html`;
+              const count = downloadChat(chat, stoppedAt, filename);
+              toPopup('LOG', count || chat.limited
+                ? { text: `Chat transcript download started (${count} ${count === 1 ? 'message' : 'messages'}): ${filename}` }
+                : { level: 'warn', text: 'No chat messages captured. Keep the Meet chat panel open while recording.' });
             } catch (error) {
               toPopup('STATUS', { scope: 'job', recordingId: rid, state: 'error', message: 'Chat transcript download failed: ' + error.message });
             }

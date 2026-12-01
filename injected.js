@@ -1733,6 +1733,7 @@
     });
     pruneParticipantTileCache();
     trackCorrelation.clear();
+    currentSpeakerHighlight = null;
     lastResolveTime.clear();
     localParticipantCached = null;
     lastTileScanTime = lastLocalResolveTime = lastCorrelationTime = 0;
@@ -2104,12 +2105,14 @@
   let lastLocalMicCheckTime = 0;
   const trackCorrelation = new Map(); // trackId -> Map(name -> score)
   let lastCorrelationTime = 0;
+  let currentSpeakerHighlight = null;
 
   function updateSpeakerCorrelation() {
     const now = Date.now();
     // Correlation must keep running while speaker cards are hidden or paused.
     if (now - lastCorrelationTime > 500) {
       lastCorrelationTime = now;
+      currentSpeakerHighlight = null;
       try {
         // Direct media bindings outrank correlation. Continue checking correlated
         // tracks, since Meet can reuse a receiver for another camera-off speaker.
@@ -2130,6 +2133,7 @@
         // tile. Require repeated one-track/one-tile observations before binding.
         if (audibleTracks === 1 && activeTracks.length === 1 && domSpeakers.length === 1 && localMicVolume <= 0.015) {
           const trackId = activeTracks[0], speaker = domSpeakers[0];
+          currentSpeakerHighlight = { trackId, speaker };
           const scores = trackCorrelation.get(trackId) || new Map();
           trackCorrelation.set(trackId, scores);
           const identityKey = speaker.participantId || speaker.name;
@@ -2154,6 +2158,7 @@
   function renderSpeakersOverlay(ctx) {
     const now = Date.now();
     scanParticipantTiles();
+    updateSpeakerCorrelation();
     
     // 1. Process local mic volume (cached & throttled to avoid layout thrashing)
     if (localMicVolume > 0.015) {
@@ -2206,6 +2211,11 @@
         // been resolved yet. Otherwise the user sees nothing for remote speakers
         // whose video tile isn't currently rendered (camera off, off-screen, etc).
         // Use the trackId as a stable key so the card stays put while we resolve.
+        // Render a single, unambiguous highlight immediately. Audio routing
+        // still requires the repeated observations in updateSpeakerCorrelation.
+        if (resolved?.source !== 'direct' && currentSpeakerHighlight?.trackId === trackId && localMicVolume <= 0.015) {
+          resolved = currentSpeakerHighlight.speaker;
+        }
         const speakerKey = `track:${trackId}`;
         const displayName = resolved ? resolved.name : 'Speaker';
         const avatarUrl = resolved ? resolved.avatarUrl : null;
@@ -2219,8 +2229,6 @@
       }
     });
     
-    updateSpeakerCorrelation();
-
     // 3. Filter speakers within 1s decay window
     const speakersToShow = [];
     const shownIdentities = new Set();
