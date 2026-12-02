@@ -78,7 +78,7 @@ test('Embedded ASS has styled, timed packets and preserves video seek offsets', 
   assert.equal(first.readInt16BE(1), -1000);
   assert.equal(uint(groups[0][1].data), 1010);
   assert.equal(uint(groups[1][1].data), 10);
-  assert.match(first.subarray(4).toString(), /Maya.*One\\N.*Alex.*Two/s);
+  assert.match(first.subarray(4).toString(), /Maya.*One.*\\N.*Alex.*Two/s);
   assert.doesNotMatch(first.subarray(4).toString(), /\\pos/);
   const cue = children(children(body.find(el => el.id === 0x1c53bb6b).data)[1].data);
   const relative = children(cue.find(el => el.id === 0xb7).data).find(el => el.id === 0xf0);

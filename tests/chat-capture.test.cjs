@@ -33,12 +33,17 @@ function meetChat(e) {
         querySelector: () => ({ src: avatar }),
       });
     },
-    add(id, sender, text, pending = false, senderId = null, controls = null) {
+    add(id, sender, text, pending = false, senderId = null, controls = null, classicHeader = null) {
       const group = {
         parentElement: panel,
         getAttribute: attr => attr === 'data-sender-name' ? sender : attr === 'data-sender-id' ? senderId : null,
-        matches: selector => selector.includes("data-sender-name") && !!sender,
-        querySelector: () => null,
+        matches: selector => (selector.includes("data-sender-name") && !!sender) ||
+          (selector === '.Ss4fHf' && !!classicHeader),
+        querySelector: selector => selector.includes('.poVWob') && classicHeader?.name ? {
+          getAttribute: () => null,
+          textContent: classicHeader.name,
+          parentElement: { querySelector: () => ({ src: classicHeader.avatar }) },
+        } : null,
         closest: () => null,
       };
       const row = {
@@ -172,4 +177,39 @@ test('strips row controls while preserving literal chat text and only attributin
   const bytes = Buffer.from(await video.arrayBuffer()).toString();
   assert.match(bytes, /Local Name.*Pin message is my literal text/);
   assert.equal((bytes.match(/Pin message/g) || []).length, 1);
+});
+
+test('backfills a classic grouped sender and embeds a timed profile drawing in the MKV', async () => {
+  const e = environment();
+  const chat = meetChat(e);
+  e.context.Image = class {
+    naturalWidth = 32;
+    naturalHeight = 32;
+    set src(value) { this.onload(); }
+  };
+  const create = e.document.document.createElement;
+  e.document.document.createElement = tag => tag === 'canvas' ? {
+    getContext: () => ({
+      drawImage() {},
+      getImageData: () => ({ data: new Uint8Array(20 * 20 * 4).fill(255) }),
+    }),
+  } : create(tag);
+  const session = await start(e, true);
+  const header = { avatar: 'https://lh3.googleusercontent.com/maya' };
+  chat.add('first', null, 'First line\nSecond line\nThird line\nFourth line', false, null, null, header);
+  await e.time.advance(500);
+  header.name = 'Maya Rao';
+  await e.time.advance(500);
+  await e.command('STOP_RECORDING');
+  e.seed(session.recordingId);
+  await e.page('RECORDING_STOPPED', session);
+
+  const html = await htmlDownloads(e)[0].text();
+  assert.match(html, /maya"><strong>Maya Rao<\/strong>/);
+  assert.match(html, /Fourth line/);
+  const video = [...e.urls.values()].find(blob => blob.type === 'video/x-matroska');
+  const bytes = Buffer.from(await video.arrayBuffer()).toString();
+  assert.match(bytes, /Maya Rao.*Third line…/);
+  assert.match(bytes, /\\pos\(51,638\).*\\p1/);
+  assert.doesNotMatch(bytes, /Fourth line|Unknown sender/);
 });

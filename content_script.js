@@ -338,7 +338,11 @@
   const CHAT_ROW = '[data-message-id]';
   const CHAT_LIMIT = 10_000;
   const CHAT_SUFFIX = '__chat';
-  const CHAT_AUTHOR = '[data-sender-name], [data-author-name], [data-message-author], [data-display-name]';
+  const CHAT_AUTHOR = '[data-sender-name], [data-author-name], [data-message-author], [data-display-name], .poVWob, .YTbUzc';
+  const CHAT_GROUP_HEADER = CHAT_AUTHOR.split(', ').flatMap(selector =>
+    [':scope > ' + selector + ':not(' + CHAT_ROW + ')',
+      ':scope > :not(:has(' + CHAT_ROW + ')):not(' + CHAT_ROW + ') > ' + selector]
+  ).join(', ');
   const PROFILE_IMAGE = 'img[src*="googleusercontent.com"], img[src*="ggpht.com"]';
 
   function profileName(node) {
@@ -365,9 +369,11 @@
   const OWN_CHAT = '[data-is-own-message="true"], [data-is-self="true"], [data-is-outgoing="true"], [data-sender-is-self="true"]';
 
   function chatText(row) {
-    const content = row.matches('[data-message-text]') ? row : row.querySelector('[data-message-text]');
+    const content = row.matches('[data-message-text], .oIy2qc') ? row :
+      row.querySelector('[data-message-text]') || row.querySelector('.oIy2qc');
     const body = content || row;
-    const excluded = content ? CHAT_CONTROLS : CHAT_CONTROLS + ', ' + CHAT_AUTHOR + ', time, [data-message-timestamp]';
+    const excluded = content && content !== row ? CHAT_CONTROLS :
+      CHAT_CONTROLS + ', ' + CHAT_AUTHOR + ', time, [data-message-timestamp], .MuzmKe, .MMfG3b, .Sd72u';
     if (!body.querySelector(excluded)) return body.innerText?.trim();
     const copy = body.cloneNode(true);
     copy.querySelectorAll(excluded).forEach(node => node.remove());
@@ -380,14 +386,18 @@
   function chatProfile(row, panel) {
     let id = '', sender = '', avatarUrl = null, self = false;
     // Grouped layouts can have one author header for several message rows.
-    const directHeader = CHAT_AUTHOR.split(', ').map(selector => ':scope > ' + selector).join(', ');
     for (let node = row; node && node !== panel; node = node.parentElement) {
       self ||= node.matches(OWN_CHAT);
       id ||= node.getAttribute('data-sender-id') || node.getAttribute('data-author-id');
-      const header = node.querySelector(node === row ? CHAT_AUTHOR : directHeader);
+      // Classic Meet wraps the name and time in a header beside the message list.
+      // Only use nearby headers outside other message rows or sender groups.
+      const classicGroup = node.matches('.Ss4fHf');
+      const header = node === row || classicGroup ? node.querySelector(CHAT_AUTHOR) :
+        node.querySelector(CHAT_GROUP_HEADER);
       sender ||= profileName(node.matches(CHAT_AUTHOR) ? node : header);
-      if (node === row || sender) avatarUrl ||= profilePhoto(node);
-      if (sender) break;
+      avatarUrl ||= profilePhoto(header?.parentElement) || profilePhoto(row);
+      if (classicGroup) avatarUrl ||= profilePhoto(node);
+      if (sender || classicGroup) break;
     }
     return { id, sender, avatarUrl, self: self || /^you$/i.test(sender) };
   }
@@ -408,15 +418,45 @@
     const accountName = account?.getAttribute('aria-label')?.match(/Google Account:\s*([^(\n]+)/i)?.[1].trim();
     for (const message of messages) {
       const matches = profiles.filter(profile => message.id ? profile.id === message.id : profile.sender === message.sender);
-      if (matches.length === 1 && (!message.sender || message.sender === matches[0].sender)) {
+      if (matches.length && matches.every(profile => profile.id === matches[0].id &&
+          profile.sender === matches[0].sender) && (!message.sender || message.sender === matches[0].sender)) {
         message.sender ||= matches[0].sender;
-        message.avatarUrl ||= matches[0].avatarUrl;
+        message.avatarUrl ||= matches.find(profile => profile.avatarUrl)?.avatarUrl;
       }
       if (message.self) {
         if (!message.sender || /^you$/i.test(message.sender)) message.sender = accountName || 'You';
         message.avatarUrl ||= profilePhoto(account);
       }
     }
+  }
+
+  function preloadChatAvatar(chat, url) {
+    if (!url || chat.avatars.has(url) || chat.avatars.size >= 200 || typeof Image === 'undefined') return;
+    const image = new Image();
+    image.crossOrigin = 'anonymous';
+    image.referrerPolicy = 'no-referrer';
+    chat.avatars.set(url, null);
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        const size = 20;
+        canvas.width = canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const side = Math.min(image.naturalWidth, image.naturalHeight);
+        ctx.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2,
+          side, side, 0, 0, size, size);
+        const rgba = ctx.getImageData(0, 0, size, size).data;
+        let pixels = '';
+        for (let i = 0; i < rgba.length; i += 4) {
+          // Four shades per channel keep the ASS drawing compact.
+          pixels += String.fromCharCode(32 + ((rgba[i] >> 6) << 4) + ((rgba[i + 1] >> 6) << 2) + (rgba[i + 2] >> 6));
+        }
+        chat.avatars.set(url, pixels);
+      } catch (_) {
+        // A blocked or unreadable image leaves the sender name available.
+      }
+    };
+    image.src = url;
   }
 
   function scanChat(chat, now = Date.now()) {
@@ -445,9 +485,23 @@
     chat.composer = composer;
     if (!panel) return;
     const firstNew = chat.messages.length;
+    const unresolved = [];
     for (const row of panel.querySelectorAll(CHAT_ROW)) {
       const id = row.getAttribute('data-message-id');
-      if (!id || row.closest('[data-pending="true"]') || row.parentElement?.closest(CHAT_ROW) || chat.seen.has(id)) continue;
+      if (!id || row.closest('[data-pending="true"]') || row.parentElement?.closest(CHAT_ROW)) continue;
+      if (chat.seen.has(id)) {
+        const message = chat.byRow.get(id);
+        if (message && (!message.sender || !message.avatarUrl)) {
+          const profile = chatProfile(row, panel);
+          message.id ||= profile.id;
+          message.self ||= profile.self;
+          message.sender ||= profile.sender.slice(0, 256);
+          message.avatarUrl ||= profile.avatarUrl;
+          if (!message.sender || !message.avatarUrl) unresolved.push(message);
+          preloadChatAvatar(chat, message.avatarUrl);
+        }
+        continue;
+      }
       const text = chatText(row);
       if (!text) continue;
       if (chat.seen.size >= CHAT_LIMIT || (collect && chat.characters + text.length > 2_000_000)) {
@@ -467,13 +521,17 @@
         avatarUrl: profile.avatarUrl,
         text,
       });
+      chat.byRow.set(id, chat.messages.at(-1));
       chat.characters += text.length;
     }
-    if (chat.messages.length > firstNew) resolveChatProfiles(chat.messages.slice(firstNew));
+    const profiles = [...unresolved, ...chat.messages.slice(firstNew)];
+    resolveChatProfiles(profiles);
+    for (const message of profiles) preloadChatAvatar(chat, message.avatarUrl);
   }
 
   function startChat(recordingId, startedAt) {
-    const chat = { recordingId, startedAt, pausedAt: null, pausedMs: 0, seen: new Set(), messages: [], characters: 0 };
+    const chat = { recordingId, startedAt, pausedAt: null, pausedMs: 0, seen: new Set(), byRow: new Map(),
+      avatars: new Map(), messages: [], characters: 0 };
     activeChat = chat;
     const tick = () => {
       scanChat(chat);
@@ -933,7 +991,7 @@ ${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
               const messages = chat.messages.filter(message => message.observedAt <= stoppedAt);
               resolveChatProfiles(messages.filter(message => !message.sender || !message.avatarUrl));
               chatMessages = messages.map(({ elapsed, sender, text, avatarUrl }) =>
-                ({ elapsed, sender: sender || 'Unknown sender', text, avatarUrl }));
+                ({ elapsed, sender: sender || 'Unknown sender', text, avatarUrl, avatarPixels: chat.avatars.get(avatarUrl) }));
               const count = downloadChat(chatMessages, chat.limited, filename);
               toPopup('LOG', count || chat.limited
                 ? { text: `Chat transcript download started (${count} ${count === 1 ? 'message' : 'messages'}): ${filename}` }

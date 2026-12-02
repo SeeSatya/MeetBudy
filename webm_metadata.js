@@ -52,38 +52,84 @@
     '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1280', 'PlayResY: 720', 'WrapStyle: 0', '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    'Style: Chat,Arial,30,&H00FFFFFF,&H00FFFFFF,&H4015141C,&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,70,70,42,1',
+    'Style: Chat,Arial,24,&H00FFE6F5,&H00FFE6F5,&H16360D2A,&H16360D2A,0,0,0,0,100,100,0,0,3,7,0,1,58,58,42,1',
     '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text', '',
   ].join('\n');
 
+  function avatarDrawings(pixels) {
+    if (typeof pixels !== 'string' || !/^[\x20-\x5f]{400}$/.test(pixels)) return [];
+    const paths = new Map();
+    for (let y = 0; y < 20; y++) {
+      for (let x = 0; x < 20;) {
+        const color = pixels.charCodeAt(y * 20 + x) - 32;
+        let end = x + 1;
+        while (end < 20 && pixels[y * 20 + end] === pixels[y * 20 + x]) end++;
+        const left = x * 2, right = end * 2, top = y * 2, bottom = top + 2;
+        paths.set(color, (paths.get(color) || '') + ' m ' + left + ' ' + top +
+          ' l ' + right + ' ' + top + ' ' + right + ' ' + bottom + ' ' + left + ' ' + bottom);
+        x = end;
+      }
+    }
+    return [...paths].map(([color, path]) => {
+      const bgr = [color & 3, (color >> 2) & 3, color >> 4].map(value => (value * 85).toString(16).padStart(2, '0')).join('');
+      return '{\\an7\\pos(51,638)\\bord0\\shad0\\1c&H' + bgr + '&\\p1}' + path;
+    });
+  }
+
+  function chatPreview(text, limit) {
+    const characters = Array.from(text);
+    const lines = text.split(/\r\n?|\n/);
+    let remaining = limit;
+    const preview = [];
+    for (const line of lines) {
+      if (preview.length === 3 || remaining === 0) break;
+      const part = Array.from(line).slice(0, remaining);
+      preview.push(part.join(''));
+      remaining -= part.length;
+    }
+    const shown = preview.join('\n');
+    const truncated = (remaining === 0 && characters.length > limit) || lines.length > preview.length;
+    return truncated ? shown.trimEnd() + '…' : shown;
+  }
+
   function chatCues(messages, scale) {
     const groups = new Map();
-    const colors = ['FDC4CE', 'F4DE92', 'A5EABD', 'A8D5FF', 'F8B9EC', 'B5EAFF'];
     // Keep literal chat content from injecting ASS override tags.
     const plain = text => text.replace(/[\\{}]/g, char => ({ '\\': '\uff3c', '{': '\uff5b', '}': '\uff5d' })[char])
       .replace(/\r\n?|\n/g, '\\N').replace(/[\x00-\x1f\x7f]/g, ' ');
-    for (const { elapsed, sender, text } of messages) {
-      const time = Math.floor(elapsed * 1000000 / scale);
-      let hash = 0;
-      for (const char of sender) hash = (Math.imul(hash, 31) + char.codePointAt(0)) >>> 0;
-      const line = '{\\1c&H' + colors[hash % colors.length] + '&\\b1}' + plain(sender)
-        + ':{\\rChat} ' + plain(text);
+    for (const message of messages) {
+      const time = Math.floor(message.elapsed * 1000000 / scale);
       if (!groups.has(time)) groups.set(time, []);
-      groups.get(time).push(line);
+      groups.get(time).push(message);
     }
     const times = [...groups.keys()].sort((a, b) => a - b);
+    let order = 0;
+    const drawingCache = new Map();
     return times.map((time, index) => {
       const end = Math.min(times[index + 1] ?? Infinity, time + Math.ceil(6000 * 1000000 / scale));
-      return { time, end, packet: index + ',0,Chat,,0,0,0,,' + groups.get(time).join('\\N') };
+      const group = groups.get(time);
+      const latest = group.at(-1);
+      const pixels = group.every(message => message.sender === latest.sender && message.avatarUrl === latest.avatarUrl)
+        ? latest.avatarPixels : null;
+      if (!drawingCache.has(pixels)) drawingCache.set(pixels, avatarDrawings(pixels));
+      const drawings = drawingCache.get(pixels);
+      const lines = group.slice(0, 3).map(({ sender, text }) => {
+        const preview = group.length === 1 ? chatPreview(text, 220) : chatPreview(text.replace(/\r\n?|\n/g, ' '), 65);
+        return '{\\1c&HFFAAE0&\\b1}' + plain(chatPreview(sender, 48)) + ':{\\rChat} ' + plain(preview);
+      });
+      if (group.length > lines.length) lines.push('…');
+      const packets = [order++ + ',0,Chat,,' + (drawings.length ? 108 : 0) + ',0,0,,' + lines.join('\\N')];
+      for (const drawing of drawings) packets.push(order++ + ',1,Chat,,0,0,0,,' + drawing);
+      return { time, end, packets };
     });
   }
 
   function subtitleGroup(cue, relative, end, track, encoder) {
     const prefix = join([size(track), encodeUInt(relative & 0xffff, 2), new Uint8Array(1)]);
-    return element(0xa0, join([
-      element(0xa1, join([prefix, encoder.encode(cue.packet)])),
+    return join(cue.packets.map(packet => element(0xa0, join([
+      element(0xa1, join([prefix, encoder.encode(packet)])),
       number(0x9b, end - cue.time),
-    ]));
+    ]))));
   }
 
   async function finalize(blob, options = {}) {
