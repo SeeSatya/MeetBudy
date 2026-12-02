@@ -58,6 +58,9 @@
 
   function avatarDrawings(pixels) {
     if (typeof pixels !== 'string' || !/^[\x20-\x5f]{400}$/.test(pixels)) return [];
+    // Clip the 40×40 drawing to a circle in ASS script coordinates.
+    const circle = '\\clip(m 71 638 b 82 638 91 647 91 658 91 669 82 678 71 678 ' +
+      '60 678 51 669 51 658 51 647 60 638 71 638)';
     const paths = new Map();
     for (let y = 0; y < 20; y++) {
       for (let x = 0; x < 20;) {
@@ -72,7 +75,7 @@
     }
     return [...paths].map(([color, path]) => {
       const bgr = [color & 3, (color >> 2) & 3, color >> 4].map(value => (value * 85).toString(16).padStart(2, '0')).join('');
-      return '{\\an7\\pos(51,638)\\bord0\\shad0\\1c&H' + bgr + '&\\p1}' + path;
+      return '{\\an7\\pos(51,638)' + circle + '\\bord0\\shad0\\1c&H' + bgr + '&\\p1}' + path;
     });
   }
 
