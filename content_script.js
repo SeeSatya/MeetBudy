@@ -32,6 +32,7 @@
   let chunkCount         = 0;
   let totalBytes         = 0;
   let recordingStartTime = null;   // epoch ms — stored so popup can restore timer
+  let recordingPausedAt = null;
 
   // ─── Track last mimeType for assembly ─────────────────────────────────────
   let lastMimeType = 'video/webm';
@@ -304,6 +305,7 @@
         isRecording,
         isPaused,
         startTime:   isRecording ? recordingStartTime : null,
+        pausedAt:    isPaused ? recordingPausedAt : null,
         recordingId,
         contextId: bridgeInstanceId,
       },
@@ -861,6 +863,7 @@ ${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
           savePendingCombine({ recordingId: currentRecordingId, mimeType: data?.mimeType || 'video/webm', state: 'recording', secondaries: [], createdAt: Date.now(), startTime: data?.startTime || Date.now() }).catch(error => toPopup('STATUS', { scope: 'job', recordingId: contextRecordingId, state: 'error', message: 'Recording recovery catalog failed: ' + error.message }));
           lastMimeType       = data?.mimeType || 'video/webm';
           recordingStartTime = data?.startTime || Date.now();
+          recordingPausedAt = null;
           if (chatRequestedFor && chatRequestedFor === currentRecordingId) {
             chatRequestedFor = null;
             startChat(currentRecordingId, recordingStartTime);
@@ -879,6 +882,7 @@ ${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
           break;
 
         case 'RECORDING_PAUSED':
+          recordingPausedAt = Date.now();
           if (activeChat?.recordingId === contextRecordingId && activeChat.pausedAt === null) {
             scanChat(activeChat);
             activeChat.pausedAt = Date.now();
@@ -890,10 +894,12 @@ ${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
             recordingId: contextRecordingId,
             message: 'Recording paused',
             startTime: recordingStartTime,
+            pausedAt: recordingPausedAt,
           });
           break;
 
         case 'RECORDING_RESUMED':
+          recordingPausedAt = null;
           if (activeChat?.recordingId === contextRecordingId && activeChat.pausedAt !== null) {
             const now = Date.now();
             scanChat(activeChat, now);
@@ -1001,7 +1007,11 @@ ${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
 
         case 'STATUS_RESPONSE':
           if (!data?.isRecording && !currentRecordingId && !startRequested) recoverStoredRecordings();
-          toPopup('STATUS_RESPONSE', data);
+          toPopup('STATUS_RESPONSE', {
+            ...data,
+            startTime: data?.isRecording ? recordingStartTime : null,
+            pausedAt: data?.isPaused ? recordingPausedAt : null,
+          });
           break;
 
         case 'ERROR':

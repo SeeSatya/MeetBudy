@@ -57,6 +57,7 @@
     }
     body::-webkit-scrollbar { width: 6px; }
     body::-webkit-scrollbar-thumb { background: var(--accent-dim); border-radius: 3px; }
+    body > * { flex-shrink: 0; }
 
     /* ── Top Control Card ─────────────────────────── */
     .top-control-card {
@@ -297,7 +298,9 @@
     }
     .chat-card {
       grid-column: 1 / -1;
+      padding-block: 8px;
     }
+    .chat-card .card-right { gap: 4px; }
     .card-hint {
       color: var(--text-muted);
       font-size: 10px;
@@ -842,7 +845,7 @@
       </div>
       <div class="card-right">
         <label class="card-label" for="toggleCaptureChat">In-call chat</label>
-        <span class="card-hint" id="chatCaptureHint">Keep Meet’s chat open. Messages appear as subtitles in the saved video.</span>
+        <span class="card-hint" id="chatCaptureHint">Keep Meet chat open to save subtitles.</span>
       </div>
       <label class="switch">
         <input type="checkbox" id="toggleCaptureChat" aria-describedby="chatCaptureHint" />

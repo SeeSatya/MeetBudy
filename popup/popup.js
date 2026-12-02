@@ -88,6 +88,7 @@
   let audioSourcesCount = 0;
   let timerInterval   = null;
   let startTime       = null;
+  let pausedAt        = null;
   let totalChunks     = 0;
   let sizeMB          = '0.0';
   
@@ -114,13 +115,14 @@
     return [h, m, ss].map(n => String(n).padStart(2, '0')).join(':');
   }
 
-  function startTimer(fromTimestamp = null) {
-    startTime = fromTimestamp || Date.now();
-    if (timerInterval) clearInterval(timerInterval);
-    timerDisplay.textContent = formatTime(Date.now() - startTime);
-    timerInterval = setInterval(() => {
-      timerDisplay.textContent = formatTime(Date.now() - startTime);
-    }, 500);
+  function updateTimer() {
+    stopTimer();
+    if (startTime === null) return;
+    const render = () => {
+      timerDisplay.textContent = formatTime((pausedAt ?? Date.now()) - startTime);
+    };
+    render();
+    if (pausedAt === null) timerInterval = setInterval(render, 500);
   }
 
   function stopTimer() {
@@ -133,6 +135,7 @@
   function resetTimer() {
     stopTimer();
     startTime = null;
+    pausedAt = null;
     timerDisplay.textContent = '00:00:00';
   }
 
@@ -573,23 +576,19 @@
   }
 
   // ─── Recording UI Updates ───────────────────────────────────────────────
-  function enterRecordingUI(existingStartTime = null) {
+  function enterRecordingUI({ startTime: recordedStartTime, isPaused = false, pausedAt: recordedPauseTime }) {
+    startTime = recordedStartTime ?? startTime;
+    pausedAt = isPaused ? recordedPauseTime ?? pausedAt ?? Date.now() : null;
+    isPausedState = isPaused;
     isRecording = true;
     toggleCaptureChat.disabled = true;
     btnRecord.className = 'btn-record-circle recording';
     btnRecord.title = 'Stop Recording';
     btnRecord.removeAttribute('disabled');
     btnPause.removeAttribute('disabled');
-    
-    if (isPausedState) {
-      svgPause.style.display = 'none';
-      svgResume.style.display = 'block';
-      stopTimer();
-    } else {
-      svgPause.style.display = 'block';
-      svgResume.style.display = 'none';
-      startTimer(existingStartTime);
-    }
+    svgPause.style.display = isPaused ? 'none' : 'block';
+    svgResume.style.display = isPaused ? 'block' : 'none';
+    updateTimer();
   }
 
   function exitRecordingUI() {
@@ -605,23 +604,6 @@
     svgPause.style.display = 'block';
     svgResume.style.display = 'none';
     stopTimer();
-  }
-
-  function setIsPausedUI(paused) {
-    isPausedState = paused;
-    if (paused) {
-      svgPause.style.display = 'none';
-      svgResume.style.display = 'block';
-      stopTimer();
-      setMsg('Recording is PAUSED.', 'info');
-    } else {
-      svgPause.style.display = 'block';
-      svgResume.style.display = 'none';
-      if (isRecording) {
-        startTimer(startTime);
-        setMsg('Recording is active.', 'info');
-      }
-    }
   }
 
   // ─── Message Listener (Relay from Tab) ──────────────────────────────────
@@ -685,9 +667,8 @@
         activeRecordingId = payload.recordingId || activeRecordingId;
         activeRecordingContextId = payload.contextId || activeRecordingContextId;
         activeRecordingTabId = payload.tabId ?? activeRecordingTabId;
-        isPausedState = !!payload.isPaused;
-        enterRecordingUI(startTime);
-        setIsPausedUI(isPausedState);
+        enterRecordingUI(payload);
+        setMsg(isPausedState ? 'Recording is PAUSED.' : 'Recording is active.', 'info');
       }
     } else if (type === 'PENDING_COMBINE') {
       loadPendingCombineFromStorage();
@@ -739,9 +720,7 @@
         activeRecordingId = payload.recordingId || activeRecordingId;
         activeRecordingContextId = payload.contextId || activeRecordingContextId;
         activeRecordingTabId = payload.tabId ?? activeRecordingTabId;
-        isPausedState = false;
-        enterRecordingUI(payload.startTime || null);
-        setIsPausedUI(false);
+        enterRecordingUI(payload);
         setMsg(`Recording started.`, 'success');
         break;
 
@@ -749,9 +728,8 @@
         activeRecordingId = payload.recordingId || activeRecordingId;
         activeRecordingContextId = payload.contextId || activeRecordingContextId;
         activeRecordingTabId = payload.tabId ?? activeRecordingTabId;
-        isPausedState = true;
-        enterRecordingUI(payload.startTime || null);
-        setIsPausedUI(true);
+        enterRecordingUI({ ...payload, isPaused: true });
+        setMsg('Recording is PAUSED.', 'info');
         break;
 
       case 'stopped':
@@ -1040,10 +1018,8 @@
           activeRecordingId = resp.recordingId;
           activeRecordingContextId = resp.contextId || null;
           activeRecordingTabId = resp.tabId ?? null;
-          startTime = resp.startTime;
-          isPausedState = !!resp.isPaused;
-          enterRecordingUI(resp.startTime);
-          setIsPausedUI(isPausedState);
+          enterRecordingUI(resp);
+          setMsg(isPausedState ? 'Recording is PAUSED.' : 'Recording is active.', 'info');
         }
         
         setTimeout(() => {

@@ -165,15 +165,16 @@ function environment({ group = cluster(), id = 7, mode = 'success', bootContent 
   return e;
 }
 async function waitForRun(e, afterWorkers = 0) { for (let i = 0; i < 60; i++) { if (e.workers.slice(afterWorkers).some(w => w.messages.some(m => m.cmd === 'run'))) return; await drain(); } throw new Error('fixture did not reach worker run'); }
-async function popup(e) {
+async function popup(e, { boot = false } = {}) {
   const chrome = { ...e.chrome, tabs:e.group.chrome.tabs, runtime: { ...e.chrome.runtime, sendMessage(message, cb) { const p = e.group.dispatch(message, {}); p.then(result => cb?.(result)); return p; } } };
   const listeners = [];
   chrome.runtime.onMessage = { addListener: fn => listeners.push(fn) };
   const context = vm.createContext({ ...e.context, window: {}, chrome });
-  const src = source('popup/popup.js').replace(/\n  init\(\);/, '\n // Boot skipped: pending UI initialized explicitly.');
+  const src = source('popup/popup.js').replace(/\n  init\(\);/, boot ? '\n  init();' : '');
   vm.runInContext(instrument(src, 'window.__popup = { initButtonListeners, loadPendingCombineFromStorage, handleStatus, state: () => ({ job: pendingCombineJob, timer: pendingCombineTimer, isRecording, startTime, timerInterval, activeRecordingId: typeof activeRecordingId === "undefined" ? null : activeRecordingId, activeRecordingContextId: typeof activeRecordingContextId === "undefined" ? null : activeRecordingContextId, activeRecordingTabId: typeof activeRecordingTabId === "undefined" ? null : activeRecordingTabId }) };'), context);
   const ui = context.window.__popup;
-  ui.initButtonListeners(); ui.loadPendingCombineFromStorage(); await drain();
+  if (!boot) { ui.initButtonListeners(); ui.loadPendingCombineFromStorage(); }
+  await drain();
   ui.message = message => listeners.forEach(fn => fn(message));
   return ui;
 }
