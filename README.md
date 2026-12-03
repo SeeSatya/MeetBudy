@@ -26,7 +26,7 @@ After updating the source, reload the extension in `chrome://extensions` and har
 | Detected presentation | Included when **STREAMs** is enabled |
 | Available remote audio | Included by default; **VOICEs** controls recording mute |
 | Your microphone | Excluded by default; **YOUR MIC** uses the microphone track Meet is sending |
-| Participant webcams | Turn on **Webcams** before recording to include live camera tiles that Meet renders, including your own when visible. Camera video appears in a grid or in a strip above the presentation. |
+| Participant webcams | Turn on **Webcams** before recording to include live camera tiles that Meet renders, including your own when visible. During screen sharing, the full presentation fits inside the lower three-quarters of the video, with one or more webcams and active speaker indicators in the top quarter. Without a presentation, webcams appear in a grid. |
 | Active speaker names/photos | Drawn into the video above the presentation or over the background |
 
 Muting your microphone inside Meet prevents it from sending your voice. Meet Budy does not acquire a separate microphone stream. Recording mute controls do not mute what other meeting participants hear.

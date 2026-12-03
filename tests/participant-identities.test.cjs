@@ -616,16 +616,23 @@ test('Webcams record decoded local and remote tiles alongside a presentation', a
     return e.canvasCalls.filter(call => call.name === 'drawImage').map(call => call.args);
   };
   const first = frame();
-  const slides = first.find(args => args[0] === probe);
-  assert.ok(slides);
+  const shareTop = probe.videoHeight / 4;
+  const slides = [probe, probe.videoWidth / 8, shareTop, probe.videoWidth * 3 / 4, probe.videoHeight * 3 / 4];
+  assert.deepEqual(first.find(args => args[0] === probe), slides);
   for (const video of [alice.media, preview.media]) {
     const cameraTile = first.find(args => args[0] === video);
     assert.ok(cameraTile);
-    assert.ok(cameraTile[2] + cameraTile[4] <= slides[2], 'camera video stays above the shared slides');
+    assert.ok(cameraTile[2] + cameraTile[4] <= shareTop, 'camera video stays in the top quarter');
   }
   assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Alice'));
   camera.muted = true;
-  assert.equal(frame().some(args => args[0] === alice.media), false);
+  const single = frame();
+  assert.deepEqual(single.find(args => args[0] === probe), slides);
+  assert.equal(single.some(args => args[0] === alice.media), false);
+  const remaining = single.find(args => args[0] === preview.media);
+  assert.ok(remaining);
+  assert.equal(remaining[1] + remaining[3] / 2, probe.videoWidth / 2);
+  assert.ok(remaining[2] + remaining[4] <= shareTop);
   camera.muted = false;
   e.command('FORCE_NO_SCREEN_SHARE', {enabled: true});
   const grid = frame();

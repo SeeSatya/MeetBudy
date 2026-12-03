@@ -2447,18 +2447,16 @@
 
     try {
       let showingScreen = false;
-      let presentationStrip = 0;
+      let shareTop = 0;
       refreshScreenShareDetection();
       const cameras = getCameraTiles(activeRecordingSession, now);
       const speakerStrip = Math.floor(Math.min(lockedHeight * 0.075, lockedWidth / 12));
-      const cameraStrip = cameras.length ? Math.floor(lockedHeight * 0.22) : 0;
       if (!forceNoScreenShare && screenShareTrack && screenShareTrack.readyState === 'live') {
         const probeVid = getVideoElementForScreenShare(screenShareTrack.id);
         if (probeVid) {
-          presentationStrip = speakerStrip;
+          shareTop = cameras.length ? Math.round(lockedHeight / 4) : speakerStrip;
           canvasCtx.fillStyle = '#150d18';
-          canvasCtx.fillRect(0, 0, lockedWidth, presentationStrip + cameraStrip);
-          const shareTop = presentationStrip + cameraStrip;
+          canvasCtx.fillRect(0, 0, lockedWidth, shareTop);
           drawVideoFit(canvasCtx, probeVid, lockedWidth, lockedHeight - shareTop, 0, shareTop);
           showingScreen = true;
         }
@@ -2476,10 +2474,10 @@
       
       if (cameras.length) {
         drawCameraTiles(canvasCtx, cameras, speakerStrip,
-          showingScreen ? cameraStrip : lockedHeight - speakerStrip);
+          (showingScreen ? shareTop : lockedHeight) - speakerStrip);
       }
       // Keep presentation geometry fixed through pauses in speech.
-      renderSpeakersOverlay(canvasCtx, cameras.length ? speakerStrip : presentationStrip);
+      renderSpeakersOverlay(canvasCtx, cameras.length || showingScreen ? speakerStrip : 0);
       
     } catch (err) {
       console.error('[MeetRecorder] Compositor loop error:', err);
