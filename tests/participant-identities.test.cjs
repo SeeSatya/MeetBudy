@@ -171,6 +171,28 @@ test('An already speaking resolved card updates its avatar instead of freezing t
   await stop(e);
 });
 
+test('Speaker name and photo stay through a brief pause and disappear after 400 ms of silence', async () => {
+  const e = setup({loadedAvatars: true});
+  const alice = remote(e, 'Alice', {avatar: avatar('Alice')});
+  await start(e);
+  e.a.audioLevels.set(alice.audio.id, 0.2);
+  render(e);
+  e.a.audioLevels.set(alice.audio.id, 0);
+
+  e.advanceTime(399);
+  e.canvasCalls.length = 0;
+  render(e);
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Alice'));
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Alice', 200)));
+
+  e.advanceTime(1);
+  e.canvasCalls.length = 0;
+  render(e);
+  assert.equal(e.canvasCalls.length, 0);
+  assert.equal(card(e, alice.audio), undefined);
+  await stop(e);
+});
+
 test('Identity refresh continues while paused and does not depend on rendering speaker cards', async () => {
   const e = setup({loadedAvatars: true}); const alice = remote(e, 'Alice');
   await start(e); e.command('PAUSE');

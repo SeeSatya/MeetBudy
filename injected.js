@@ -2187,6 +2187,7 @@
   }
 
   // ─── Speakers Overlay Composition ──────────────────────────────────────────
+  const SPEAKER_OVERLAY_HOLD_MS = 400;
   const activeSpeakers = new Map();
   const lastResolveTime = new Map(); // trackId -> timestamp
   let localParticipantCached = null;
@@ -2318,11 +2319,11 @@
       }
     });
     
-    // 3. Filter speakers within 1s decay window
+    // 3. Keep cards visible through short gaps in speech.
     const speakersToShow = [];
     const shownIdentities = new Set();
     activeSpeakers.forEach((speaker, name) => {
-      if (now - speaker.lastSpokenTime < 1000) {
+      if (now - speaker.lastSpokenTime < SPEAKER_OVERLAY_HOLD_MS) {
         // Several live tracks may belong to one participant. Keep per-track
         // ownership/retirement, while rendering one card for a known identity.
         const identity = speaker.participantId || (speaker.name === 'Speaker' ? name : speaker.name);
