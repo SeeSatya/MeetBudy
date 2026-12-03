@@ -7,7 +7,7 @@ An installation, usage, architecture, and maintenance guide for the MeetBud proj
 | Extension name | Meet Budy |
 | Repository folder | MeetBud |
 | Manifest version | Chrome Manifest V3 |
-| Extension version | 1.0.0, as declared in `manifest.json` |
+| Extension version | 1.2.0, as declared in `manifest.json` |
 | Documentation date | November 12, 2026 |
 | Source snapshot | Git commit `3b89844` |
 | Main platform | Desktop Chrome, on `https://meet.google.com/*` |

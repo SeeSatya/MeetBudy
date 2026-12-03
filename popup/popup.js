@@ -1,5 +1,5 @@
 /**
- * popup.js — UI logic for Meet Budy v1.0.0.
+ * popup.js — UI logic for Meet Budy.
  * Manages recording state, timer, custom audio tracks, VIP selection, and toggles.
  */
 (function () {
