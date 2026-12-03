@@ -55,6 +55,34 @@ function assertIdentity(e, audio, name, url) {
   assert.equal(identity?.avatarUrl, url ? normalized(url) : null);
 }
 
+test('Popup status fills in photos from Meet tiles and the People panel before recording', () => {
+  const e = setup();
+  remote(e, 'Maya Rao', { id: 'maya' });
+  tile(e, 'tile-only', 'Tile Only', { avatar: avatar('tile-only') });
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', '1');
+  for (const [id, name] of [['other-maya', 'Maya Rao'], ['maya', 'Maya Rao'], ['roster-only', 'Roster Only']]) {
+    const row = document.createElement('div');
+    row.setAttribute('role', 'listitem');
+    row.setAttribute('aria-label', name);
+    row.setAttribute('data-participant-id', id);
+    const photo = document.createElement('img');
+    photo.src = avatar(id);
+    row.appendChild(photo);
+    panel.appendChild(row);
+  }
+  document.body.appendChild(panel);
+
+  e.command('STATUS');
+  const { participants } = e.messages.findLast(message => message.event === 'STATUS_RESPONSE').data;
+  const photos = new Map(participants.map(({ name, avatarUrl }) => [name, avatarUrl]));
+  assert.equal(participants.length, 3);
+  assert.equal(photos.get('Maya Rao'), avatar('maya'));
+  assert.equal(photos.get('Tile Only'), avatar('tile-only'));
+  assert.equal(photos.get('Roster Only'), avatar('roster-only'));
+});
+
 test('First capture has modern tile names and preloaded avatars without any speech or compositor tick', async () => {
   let captures = 0, snapshot;
   const e = setup({loadedAvatars: true, onCapture(a) {

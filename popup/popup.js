@@ -339,13 +339,20 @@
 
   // ─── Dialogs / Modals ────────────────────────────────────────────────────
   function openTrackSettings(trackId) {
-    currentEditingTrackId = trackId;
     const track = audioTracks.find(t => t.id === trackId);
     if (!track) return;
-    
-    modalTrackTitle.textContent = `Edit Audio Track ${trackId}`;
+    currentEditingTrackId = trackId;
+    renderTrackSettings(track);
+    modalTrack.classList.add('visible');
+    chrome.runtime.sendMessage({ type: 'GET_STATUS' });
+  }
+
+  function renderTrackSettings(track) {
+    modalTrackTitle.textContent = `Edit Audio Track ${track.id}`;
     btnDeleteTrack.style.display = audioTracks.length > 1 ? 'inline-block' : 'none';
     
+    const scroller = modalTrackList.parentElement;
+    const scrollTop = scroller?.scrollTop;
     modalTrackList.innerHTML = '';
     
     // 1. Add standard roles
@@ -389,10 +396,10 @@
         saveState();
         renderAudioTracks();
         syncTracksWithTab();
-      });
+      }, p.avatarUrl ?? null);
     });
-    
-    modalTrack.classList.add('visible');
+
+    if (scroller) scroller.scrollTop = scrollTop;
   }
 
   function updateTrackName(track) {
@@ -418,13 +425,29 @@
     }
   }
 
-  function createModalCheckbox(container, labelText, isChecked, onChange) {
+  function createModalCheckbox(container, labelText, isChecked, onChange, avatarUrl) {
     const item = document.createElement('label');
     item.className = 'modal-item';
 
     const label = document.createElement('span');
     label.className = 'label';
     label.textContent = labelText;
+
+    if (avatarUrl !== undefined) {
+      const avatar = document.createElement('span');
+      avatar.className = 'modal-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.textContent = Array.from(labelText.trim())[0]?.toUpperCase() || '?';
+      if (typeof avatarUrl === 'string' && /^https:\/\/(?:[\w-]+\.)*(?:googleusercontent\.com|ggpht\.com)\//i.test(avatarUrl)) {
+        const image = document.createElement('img');
+        image.alt = '';
+        image.referrerPolicy = 'no-referrer';
+        image.addEventListener('error', () => image.remove(), { once: true });
+        image.src = avatarUrl;
+        avatar.appendChild(image);
+      }
+      item.appendChild(avatar);
+    }
 
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
@@ -655,7 +678,14 @@
       statVoices.textContent = payload.audioSources;
 
       // Sync active participants
-      activeParticipants = payload.participants || [];
+      const participants = payload.participants || [];
+      const rosterChanged = participants.length !== activeParticipants.length || participants.some((p, index) =>
+        p.name !== activeParticipants[index].name || p.avatarUrl !== activeParticipants[index].avatarUrl);
+      activeParticipants = participants;
+      if (rosterChanged && modalTrack.classList.contains('visible')) {
+        const track = audioTracks.find(t => t.id === currentEditingTrackId);
+        if (track) renderTrackSettings(track);
+      }
       renderVipsList(); // re-render to check avatars
 
       // Update checkboxes state from live tab

@@ -3027,40 +3027,29 @@
         break;
       case 'STATUS': {
         rescanExistingMediaElements();
-        const participants = [];
-        audioTracks.forEach((track, trackId) => {
-          const pInfo = getParticipantForTrack(trackId);
-          if (pInfo && pInfo.name && !participants.some(p => p.name === pInfo.name)) {
-            participants.push({ name: pInfo.name, avatarUrl: pInfo.avatarUrl });
+        // Audio routing uses display names. Fill missing photos from other
+        // sources without attaching a known namesake's photo to that entry.
+        const participants = new Map();
+        function addParticipant(info) {
+          if (!info?.name) return;
+          const { name, participantId, avatarUrl } = info;
+          const photo = originalAvatarUrls.get(avatarUrl) || avatarUrl || null;
+          const existing = participants.get(name);
+          if (!existing) {
+            participants.set(name, { name, participantId, avatarUrl: photo });
+          } else if (!existing.avatarUrl && photo &&
+              (!existing.participantId || !participantId || existing.participantId === participantId)) {
+            existing.avatarUrl = photo;
           }
-        });
+        }
+        audioTracks.forEach((track, trackId) => addParticipant(getParticipantForTrack(trackId)));
         
         try {
-          const domSpeakers = scanActiveSpeakersFromDOM();
-          domSpeakers.forEach(s => {
-            if (s.name && !participants.some(p => p.name === s.name)) {
-              participants.push({ name: s.name, avatarUrl: s.avatarUrl });
-            }
-          });
+          scanActiveSpeakersFromDOM().forEach(addParticipant);
         } catch (_) {}
 
-        // Also scrape every [data-participant-id] tile so the popup VIP picker
-        // shows everyone visible, even if they haven't spoken yet. Large-meeting
-        // Meet virtualizes tiles to ~3-9 at a time so this list isn't complete,
-        // but it's far better than the empty list we were sending.
-        try {
-          document.querySelectorAll('[data-participant-id]').forEach(tile => {
-            const moreBtn = tile.querySelector('[aria-label^="More options for"]');
-            if (!moreBtn) return;
-            const label = moreBtn.getAttribute('aria-label') || '';
-            const name = label.replace(/^More options for\s+/, '').trim();
-            if (!name || participants.some(p => p.name === name)) return;
-            const imgEl = tile.querySelector('img[src*="googleusercontent"][src*="s200"]')
-                       || tile.querySelector('img[src*="googleusercontent"]');
-            const avatarUrl = imgEl ? imgEl.src.replace(/=s\d+-/, '=s200-').replace(/\?theming$/, '') : null;
-            participants.push({ name, avatarUrl });
-          });
-        } catch (_) {}
+        getMeetTiles().forEach(addParticipant);
+        readPeoplePanel().forEach(addParticipant);
 
         if (isRecording && participantRoutingDirty) rebuildAudioGraph();
         postOut('STATUS_RESPONSE', {
@@ -3075,7 +3064,7 @@
             w:  videoProbes.get(t.id)?.videoWidth  ?? 0,
             h:  videoProbes.get(t.id)?.videoHeight ?? 0,
           })),
-          participants,
+          participants: Array.from(participants.values(), ({ name, avatarUrl }) => ({ name, avatarUrl })),
           recordRemoteMics,
           recordMyMic,
           isRecordingMuted,
