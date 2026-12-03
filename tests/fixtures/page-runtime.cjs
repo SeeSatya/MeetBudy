@@ -124,6 +124,7 @@ function setup(opts = {}) {
     terminate() { this.terminated = true; }
   }
   const document = {body: root, documentElement: root, createElement: tag => new El(tag), querySelector: selector => root.querySelector(selector), querySelectorAll: selector => root.querySelectorAll(selector)};
+  if (opts.getDisplayMedia) window.navigator = {mediaDevices: {getDisplayMedia: opts.getDisplayMedia}};
   const context = vm.createContext({window, document, AudioContext: AudioCtx, MediaStream: Stream, MediaRecorder: Recorder, Worker,
     Image: class {
       constructor() { this.complete = false; this.naturalWidth = 0; this._src = ''; images.push(this); }

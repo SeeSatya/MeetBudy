@@ -674,7 +674,7 @@ test('Webcams record decoded local and remote tiles alongside a presentation', a
     assert.ok(cameraTile);
     assert.ok(cameraTile[2] + cameraTile[4] <= shareTop, 'camera video stays in the top quarter');
   }
-  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Alice'));
+  assert.equal(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Alice'), false);
   camera.muted = true;
   const single = frame();
   assert.deepEqual(single.find(args => args[0] === probe), slides);
@@ -698,6 +698,37 @@ test('Webcams record decoded local and remote tiles alongside a presentation', a
   const fullShare = shareOnly.find(args => args[0] === probe);
   assert.ok(fullShare);
   assert.ok(fullShare[2] < shareTop && fullShare[4] > slides[4]);
+  await stop(e);
+});
+
+test('A local display-capture preview in a named participant tile is composed as a share', async () => {
+  let stream;
+  const e = setup({getDisplayMedia: async () => stream});
+  const display = new e.Track('video');
+  display.contentHint = 'motion';
+  stream = new e.Stream([display]);
+  assert.equal(await e.window.navigator.mediaDevices.getDisplayMedia({video: true}), stream);
+  const presenter = tile(e, 'local-share', 'Local Presenter', {self: true, stream});
+  const camera = tile(e, 'webcam', 'Webcam User', {stream: new e.Stream([new e.Track('video')])});
+  presenter.media.videoWidth = 1920;
+  presenter.media.videoHeight = 1080;
+
+  e.command('START', {recordingId: 'local-display-preview', captureWebcams: true});
+  await e.settle();
+  function frame() {
+    e.canvasCalls.length = 0;
+    e.a.state().timerWorker.onmessage({data: 'tick'});
+    return e.canvasCalls.filter(call => call.name === 'drawImage').map(call => call.args);
+  }
+  const shareFrame = frame();
+  assert.deepEqual(shareFrame.find(args => args[0] === presenter.media), [presenter.media, 240, 270, 1440, 810]);
+  assert.ok(shareFrame.some(args => args[0] === camera.media && args[2] + args[4] <= 270));
+  assert.equal(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Local Presenter'), false);
+
+  e.command('FORCE_NO_SCREEN_SHARE', {enabled: true});
+  const cameraOnly = frame();
+  assert.equal(cameraOnly.some(args => args[0] === presenter.media), false);
+  assert.ok(cameraOnly.some(args => args[0] === camera.media));
   await stop(e);
 });
 

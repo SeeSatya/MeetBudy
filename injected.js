@@ -742,8 +742,22 @@
   const SCREEN_SHARE_HINT_RE = /\b(?:present(?:ation|ing)?|screen(?:share|sharing)?|sharing|shared|tab|window|display|monitor|desktop)\b/i;
   const DOM_SCREEN_SHARE_HINT_RE = /^(?:presentation|screen\s*(?:share|sharing)?|shared\s+(?:screen|tab|window)|(?:tab|window|desktop)\s+(?:share|sharing))(?:\s*$|\s*[:(—-]|\s+(?:by|from|for)\b)|\b(?:is|are)\s+presenting\b|\b(?:is|are)\s+sharing\s+(?:(?:their|the|a)\s+)?(?:screen|tab|window)\b/i;
   const CAMERA_HINT_RE = /\b(?:camera|webcam)\b/i;
+  const localDisplayTracks = new WeakSet();
   const screenShareHints = new WeakMap();
   const videoProbeChecks = new Map();
+
+  // Remember display-capture tracks even if their preview looks like a self
+  // webcam tile. The existing detector still requires a Meet video or receiver.
+  const mediaDevices = window.navigator?.mediaDevices;
+  const getDisplayMedia = mediaDevices?.getDisplayMedia;
+  if (getDisplayMedia) {
+    mediaDevices.getDisplayMedia = function (...args) {
+      return Reflect.apply(getDisplayMedia, this, args).then(stream => {
+        for (const track of stream.getVideoTracks()) localDisplayTracks.add(track);
+        return stream;
+      });
+    };
+  }
 
   function videoContainsTrack(video, track) {
     try {
@@ -754,7 +768,8 @@
   function getScreenShareEvidence(track, vid = null) {
     let settings = {};
     try { settings = track.getSettings?.() || {}; } catch (_) {}
-    let hint = SCREEN_SHARE_HINT_RE.test(track.label || '') ? 'label' : null;
+    let hint = localDisplayTracks.has(track) ? 'getDisplayMedia' : null;
+    if (!hint && SCREEN_SHARE_HINT_RE.test(track.label || '')) hint = 'label';
     if (!hint && (track.contentHint === 'detail' || track.contentHint === 'text')) hint = 'contentHint';
     if (!hint && settings.displaySurface) hint = 'displaySurface';
     const candidates = [vid, domVideoElements.get(track.id)];
@@ -2149,9 +2164,7 @@
         const participantId = tile?.getAttribute('data-participant-id');
         const track = video.srcObject?.getVideoTracks?.()[0];
         if (!participantId || !track || !getScreenShareEvidence(track, video).camera) return [];
-        const isSelf = isSelfTile(tile);
-        const info = resolveParticipantFromVideoElement(video);
-        return [{ video, track, tile, participantId, name: (isSelf ? getLocalUserInfo().name : info?.name) || 'Participant' }];
+        return [{ video, track, tile, participantId }];
       });
     }
     const shown = new Set();
@@ -2174,22 +2187,12 @@
     const tileWidth = Math.min(lockedWidth / columns, height / rows * 16 / 9);
     const tileHeight = tileWidth * 9 / 16;
     const gap = Math.min(tileHeight * 0.06, 12);
-    for (const [index, { video, name }] of cameras.entries()) {
+    for (const [index, { video }] of cameras.entries()) {
       const row = Math.floor(index / columns);
       const rowCount = Math.min(columns, cameras.length - row * columns);
       const x = (lockedWidth - rowCount * tileWidth) / 2 + (index % columns) * tileWidth + gap / 2;
       const y = top + (height - rows * tileHeight) / 2 + row * tileHeight + gap / 2;
-      const width = tileWidth - gap;
-      const frameHeight = tileHeight - gap;
-      drawVideoFit(ctx, video, width, frameHeight, x, y);
-      const labelHeight = frameHeight * 0.19;
-      ctx.fillStyle = 'rgba(21, 13, 24, 0.85)';
-      ctx.fillRect(x, y + frameHeight - labelHeight, width, labelHeight);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `bold ${Math.max(1, Math.floor(labelHeight * 0.65))}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(name, x + width / 2, y + frameHeight - labelHeight / 2, width * 0.9);
+      drawVideoFit(ctx, video, tileWidth - gap, tileHeight - gap, x, y);
     }
   }
 
