@@ -1314,6 +1314,11 @@
   //   • [data-self-name] no longer exists in current Meet builds
   const SELF_MARKER_RE = /You're continuously framed|Backgrounds and effects|Backgrounds and visual effects|frame_person|visual_effects/;
   const PEOPLE_PANEL_SELECTOR = '[data-panel-id="1"], [data-panel-id="5"]';
+  const SPEAKING_MARKER = '[data-is-speaking="true"], [data-speaking="true"], [aria-label="Speaking" i], [aria-label="Currently speaking" i]';
+
+  function hasSpeakingMarker(element) {
+    return element.matches(SPEAKING_MARKER) || !!element.querySelector(SPEAKING_MARKER);
+  }
 
   function extractNameFromTile(tile) {
     const named = tile.querySelector('[data-participant-name], [data-display-name], [data-self-name]');
@@ -1355,16 +1360,17 @@
     return '';
   }
 
-  function readPeoplePanel() {
+  function readPeoplePanel(speakingOnly = false) {
     const people = [];
     const rows = [...document.querySelectorAll(PEOPLE_PANEL_SELECTOR)]
       .flatMap(panel => [...panel.querySelectorAll('[role="listitem"][aria-label]')]);
     for (const row of rows) {
+      if (speakingOnly && !hasSpeakingMarker(row)) continue;
       const idNode = row.matches('[data-participant-id]') ? row : row.querySelector('[data-participant-id]');
       const participantId = idNode?.getAttribute('data-participant-id');
       const name = row.getAttribute('aria-label').trim();
       if (participantId && name && name.length <= 100 && !/^(?:spaces|devices)\//.test(name)) {
-        const isSelf = isSelfTile(row) || (!name.includes('(You)') && /\(You\)(?:\s|$)/i.test(row.innerText || ''));
+        const isSelf = isSelfTile(row) || /\(You\)(?:\s|$)/i.test(`${name} ${row.innerText || ''}`);
         people.push({ participantId, name, avatarUrl: extractAvatarFromTile(row), isSelf });
       }
     }
@@ -1767,6 +1773,7 @@
     pruneParticipantTileCache();
     trackCorrelation.clear();
     currentSpeakerHighlight = null;
+    currentDomSpeakers.clear();
     lastResolveTime.clear();
     localParticipantCached = null;
     lastTileScanTime = lastLocalResolveTime = lastCorrelationTime = 0;
@@ -1876,13 +1883,11 @@
   }
 
   // Scrapes the DOM for participant tiles highlighted as speaking (excluding local user)
-  function scanActiveSpeakersFromDOM() {
+  function scanActiveSpeakersFromDOM(markedSpeakers) {
     const speakers = [];
     // Get all tiles and filter to only leaf-most tiles (to prevent parent container matching leakage)
     const allTiles = Array.from(document.querySelectorAll('[data-participant-id]'));
     const tiles = allTiles.filter(tile => !tile.closest(PEOPLE_PANEL_SELECTOR) && !tile.querySelector('[data-participant-id]'));
-    
-    const localInfo = getLocalUserInfo();
     
     for (const tile of tiles) {
       // Exclude local self-preview tile to prevent remote audio tracks from correlating to the local user
@@ -1895,8 +1900,8 @@
       // wrapper — never on deep descendants. Limit getComputedStyle to the tile
       // plus two shallow levels instead of every descendant <div>, which made this
       // O(tiles × divs) twice a second in large meetings.
-      const speakingMarker = '[data-is-speaking="true"], [data-speaking="true"], [aria-label="Speaking" i], [aria-label="Currently speaking" i]';
-      let speaking = tile.matches(speakingMarker) || !!tile.querySelector(speakingMarker) || isElementSpeaking(tile);
+      const explicitlySpeaking = hasSpeakingMarker(tile);
+      let speaking = explicitlySpeaking || isElementSpeaking(tile);
       if (!speaking) {
         const children = tile.children;
         outer:
@@ -1921,7 +1926,9 @@
           if (isLocalIdentity(info)) {
             continue;
           }
-          speakers.push(rememberParticipant(info));
+          const speaker = rememberParticipant(info);
+          speakers.push(speaker);
+          if (explicitlySpeaking) markedSpeakers.set(speaker.participantId, speaker);
         }
       }
     }
@@ -2196,6 +2203,7 @@
   const trackCorrelation = new Map(); // trackId -> Map(name -> score)
   let lastCorrelationTime = 0;
   let currentSpeakerHighlight = null;
+  const currentDomSpeakers = new Map();
 
   function updateSpeakerCorrelation() {
     const now = Date.now();
@@ -2203,6 +2211,7 @@
     if (now - lastCorrelationTime > 500) {
       lastCorrelationTime = now;
       currentSpeakerHighlight = null;
+      currentDomSpeakers.clear();
       try {
         // Direct media bindings outrank correlation. Continue checking correlated
         // tracks, since Meet can reuse a receiver for another camera-off speaker.
@@ -2217,7 +2226,18 @@
           }
         });
 
-        const domSpeakers = activeTracks.length > 0 ? scanActiveSpeakersFromDOM() : [];
+        let domSpeakers = [];
+        if (activeTracks.length > 0) {
+          // Read the roster first so a camera-off tile can inherit its photo.
+          for (const info of readPeoplePanel(true)) {
+            if (!isLocalIdentity(info)) currentDomSpeakers.set(info.participantId, rememberParticipant(info));
+          }
+          domSpeakers = scanActiveSpeakersFromDOM(currentDomSpeakers);
+          if (currentDomSpeakers.size === 0 && domSpeakers.length === 1) {
+            const speaker = domSpeakers[0];
+            currentDomSpeakers.set(speaker.participantId, speaker);
+          }
+        }
 
         // Overlapping speech/highlights cannot tell which track belongs to which
         // tile. Require repeated one-track/one-tile observations before binding.
@@ -2321,12 +2341,17 @@
     
     // 3. Keep cards visible through short gaps in speech.
     const speakersToShow = [];
+    const unidentifiedSpeakers = [];
     const shownIdentities = new Set();
     activeSpeakers.forEach((speaker, name) => {
       if (now - speaker.lastSpokenTime < SPEAKER_OVERLAY_HOLD_MS) {
+        if (!speaker.participantId && speaker.name === 'Speaker') {
+          unidentifiedSpeakers.push(speaker);
+          return;
+        }
         // Several live tracks may belong to one participant. Keep per-track
         // ownership/retirement, while rendering one card for a known identity.
-        const identity = speaker.participantId || (speaker.name === 'Speaker' ? name : speaker.name);
+        const identity = speaker.participantId || speaker.name;
         if (!shownIdentities.has(identity)) {
           shownIdentities.add(identity);
           speakersToShow.push(speaker);
@@ -2335,6 +2360,17 @@
         activeSpeakers.delete(name);
       }
     });
+
+    // Meet can identify who is speaking even when overlapping incoming tracks
+    // cannot be assigned to individual people. Use that evidence for video only.
+    let remainingUnidentified = unidentifiedSpeakers.length;
+    for (const [participantId, speaker] of currentDomSpeakers) {
+      if (remainingUnidentified === 0) break;
+      if (shownIdentities.has(participantId)) continue;
+      speakersToShow.push({ ...speaker, lastSpokenTime: now });
+      remainingUnidentified--;
+    }
+    speakersToShow.push(...unidentifiedSpeakers.slice(0, remainingUnidentified));
     
     if (speakersToShow.length === 0) return;
 

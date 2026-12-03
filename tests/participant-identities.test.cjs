@@ -783,6 +783,63 @@ test('Join/leave metadata and preloaded avatar caches stay bounded', async () =>
   await stop(e);
 });
 
+test('The presentation strip shows explicitly marked speakers without assigning ambiguous audio tracks', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  pc.connectionState = 'connected';
+  const tracks = [new e.Track('audio'), new e.Track('audio')];
+  tracks.forEach(track => pc.receive(track));
+  const share = new e.Track('video');
+  share.contentHint = 'detail';
+  pc.receive(share);
+  const probe = e.a.videoProbes.get(share.id);
+  probe.videoWidth = 1280; probe.videoHeight = 720; probe.readyState = 4;
+  probe.dispatch('loadedmetadata');
+
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', '5');
+  document.body.appendChild(panel);
+  const rows = ['Maya Rao', 'Ben Cole', 'Silent Person', 'Local (You)'].map((name, index) => {
+    const row = tile(e, `person-${index}`, name, {avatar: avatar(`person-${index}`)});
+    row.el.setAttribute('role', 'listitem');
+    row.el.setAttribute('aria-label', name);
+    if (index !== 2) row.el.setAttribute('data-is-speaking', 'true');
+    panel.appendChild(row.el);
+    return row;
+  });
+  const mayaTile = tile(e, 'person-0', 'Maya Rao');
+  mayaTile.el.setAttribute('data-is-speaking', 'true');
+  await start(e);
+  e.canvasCalls.length = 0;
+  tracks.forEach(track => e.a.audioLevels.set(track.id, 0.2));
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+
+  const labels = () => e.canvasCalls.filter(call => call.name === 'fillText' && call.args.length === 4).map(call => call.args[0]);
+  assert.deepEqual(labels().sort(), ['Ben Cole', 'Maya Rao']);
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0] === probe));
+  for (const person of ['person-0', 'person-1']) {
+    assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar(person, 200)));
+  }
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+
+  rows[1].el.setAttribute('data-is-speaking', 'false');
+  e.advanceTime(501);
+  e.canvasCalls.length = 0;
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+  assert.deepEqual(labels().sort(), ['Maya Rao', 'Speaker']);
+
+  rows[0].el.setAttribute('data-is-speaking', 'false');
+  mayaTile.el.setAttribute('data-is-speaking', 'false');
+  mayaTile.el.style = {borderStyle: 'solid', borderWidth: '2px', borderColor: 'rgb(26, 115, 232)'};
+  e.advanceTime(501);
+  e.canvasCalls.length = 0;
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+  assert.deepEqual(labels().sort(), ['Maya Rao', 'Speaker']);
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+  await stop(e);
+});
+
 test('A semantic speaking marker and explicit participant name resolve a camera-off card', async () => {
   const e = setup({loadedAvatars: true});
   const pc = new e.window.RTCPeerConnection();
