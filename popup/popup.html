@@ -243,7 +243,7 @@
     .settings-row .hint  { font-size: 10px; color: var(--text-muted); margin-top: 2px; }
     .settings-row .col-text { display: flex; flex-direction: column; }
 
-    /* ── Toggles 2x2 Grid ─────────────────────────── */
+    /* ── Recording Toggle Grid ────────────────────── */
     .grid-cards {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -296,28 +296,6 @@
     .toggle-card.active .card-label {
       color: var(--text-primary);
     }
-    .capture-card {
-      grid-column: 1 / -1;
-      padding-block: 8px;
-    }
-    .capture-card .card-right { gap: 4px; }
-    .card-hint {
-      color: var(--text-muted);
-      font-size: 10px;
-      line-height: 1.4;
-    }
-    .capture-card .switch {
-      flex-shrink: 0;
-    }
-    .capture-card input:disabled + .slider {
-      cursor: not-allowed;
-      opacity: 0.55;
-    }
-    .capture-card input:focus-visible + .slider {
-      outline: 2px solid var(--accent-bright);
-      outline-offset: 3px;
-    }
-
     /* Custom Switch Toggle with Rounded Rect Knob */
     .switch {
       position: relative;
@@ -355,6 +333,14 @@
     .switch input:checked + .slider::before {
       transform: translateX(20px);
       background-color: #ffffff;
+    }
+    .switch input:disabled + .slider {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+    .switch input:focus-visible + .slider {
+      outline: 2px solid var(--accent-bright);
+      outline-offset: 3px;
     }
 
     /* ── Accordions ──────────────────────────────── */
@@ -781,7 +767,7 @@
     </div>
   </div>
 
-  <!-- ── Toggles 2x2 Grid ────────────────────────────────────── -->
+  <!-- ── Recording Toggle Grid ───────────────────────────────── -->
   <div class="grid-cards">
     <!-- YOUR MIC Card -->
     <div id="cardMyMic" class="toggle-card">
@@ -839,32 +825,30 @@
       </div>
     </div>
 
-    <div id="cardCaptureWebcams" class="toggle-card capture-card">
+    <div id="cardCaptureWebcams" class="toggle-card" title="Include live camera tiles, including yours.">
       <div class="card-icon-wrapper" aria-hidden="true">
         <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><path d="M4 5h12a2 2 0 0 1 2 2v2l4-3v12l-4-3v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/></svg>
       </div>
       <div class="card-right">
         <label class="card-label" for="toggleCaptureWebcams">Webcams</label>
-        <span class="card-hint" id="webcamCaptureHint">Include live camera tiles, including yours.</span>
+        <label class="switch">
+          <input type="checkbox" id="toggleCaptureWebcams" aria-description="Include live camera tiles, including yours." />
+          <span class="slider"></span>
+        </label>
       </div>
-      <label class="switch">
-        <input type="checkbox" id="toggleCaptureWebcams" aria-describedby="webcamCaptureHint" />
-        <span class="slider"></span>
-      </label>
     </div>
 
-    <div id="cardCaptureChat" class="toggle-card capture-card">
+    <div id="cardCaptureChat" class="toggle-card" title="Keep Meet chat open to save subtitles.">
       <div class="card-icon-wrapper" aria-hidden="true">
         <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><path d="M4 3h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7l-5 3V5a2 2 0 0 1 2-2Zm2 5v2h12V8H6Zm0 4v2h8v-2H6Z"/></svg>
       </div>
       <div class="card-right">
         <label class="card-label" for="toggleCaptureChat">In-call chat</label>
-        <span class="card-hint" id="chatCaptureHint">Keep Meet chat open to save subtitles.</span>
+        <label class="switch">
+          <input type="checkbox" id="toggleCaptureChat" aria-description="Keep Meet chat open to save subtitles." />
+          <span class="slider"></span>
+        </label>
       </div>
-      <label class="switch">
-        <input type="checkbox" id="toggleCaptureChat" aria-describedby="chatCaptureHint" />
-        <span class="slider"></span>
-      </label>
     </div>
   </div>
 
