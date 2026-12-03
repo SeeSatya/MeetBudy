@@ -556,12 +556,12 @@ for (const paused of [false, true]) {
   });
 }
 
-test('People panel supplies a name and photo for a media tile with the same participant ID', async () => {
+for (const panelId of ['1', '5']) test(`People panel ${panelId} fills in a matching media tile's name and photo`, async () => {
   const e = setup({loadedAvatars: true});
   const view = remote(e, '', {id: 'maya'});
   const document = e.context.document;
   const panel = document.createElement('div');
-  panel.setAttribute('data-panel-id', '5');
+  panel.setAttribute('data-panel-id', panelId);
   const row = document.createElement('div');
   row.setAttribute('role', 'listitem');
   row.setAttribute('aria-label', 'Maya Rao');
@@ -579,6 +579,62 @@ test('People panel supplies a name and photo for a media tile with the same part
   render(e);
   assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
   assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  await stop(e);
+});
+
+test('Meet names repeated with a separating space render once', async () => {
+  const e = setup();
+  const view = remote(e, '', {id: 'maya'});
+  view.el.textContent = 'Maya Rao Maya Rao';
+  await start(e);
+  assertIdentity(e, view.audio, 'Maya Rao', null);
+  await stop(e);
+});
+
+test('Webcams record decoded local and remote tiles alongside a presentation', async () => {
+  const e = setup();
+  const alice = remote(e, 'Alice');
+  const local = new e.Track('video');
+  const preview = tile(e, 'local', 'Jo', {self: true, stream: new e.Stream([local])});
+  const camera = alice.stream.getVideoTracks()[0];
+  alice.media.videoWidth = 1920;
+  alice.media.videoHeight = 1080;
+  alice.pc.receive(camera, alice.stream);
+  const share = new e.Track('video');
+  share.contentHint = 'detail';
+  alice.pc.receive(share);
+  const probe = e.a.videoProbes.get(share.id);
+  probe.videoWidth = 1280;
+  probe.videoHeight = 720;
+  probe.readyState = 4;
+  probe.dispatch('loadedmetadata');
+  e.command('START', {recordingId: 'webcams-while-presenting', captureWebcams: true});
+  await e.settle();
+  const frame = () => {
+    e.canvasCalls.length = 0;
+    e.a.state().timerWorker.onmessage({data: 'tick'});
+    return e.canvasCalls.filter(call => call.name === 'drawImage').map(call => call.args);
+  };
+  const first = frame();
+  const slides = first.find(args => args[0] === probe);
+  assert.ok(slides);
+  for (const video of [alice.media, preview.media]) {
+    const cameraTile = first.find(args => args[0] === video);
+    assert.ok(cameraTile);
+    assert.ok(cameraTile[2] + cameraTile[4] <= slides[2], 'camera video stays above the shared slides');
+  }
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Alice'));
+  camera.muted = true;
+  assert.equal(frame().some(args => args[0] === alice.media), false);
+  camera.muted = false;
+  e.command('FORCE_NO_SCREEN_SHARE', {enabled: true});
+  const grid = frame();
+  assert.ok(grid.some(args => args[0] === alice.media));
+  assert.equal(grid.some(args => args[0] === probe), false);
+  await stop(e);
+
+  await start(e);
+  assert.equal(frame().some(args => args[0] === alice.media || args[0] === preview.media), false);
   await stop(e);
 });
 

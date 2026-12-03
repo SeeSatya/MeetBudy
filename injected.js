@@ -91,7 +91,6 @@
   // Resolution Locking State
   let lockedWidth = 1920;
   let lockedHeight = 1080;
-  let isResolutionLocked = false;
 
   // Audio mix controls
   let recordRemoteMics = true;
@@ -774,6 +773,8 @@
         const tile = video.closest('[data-participant-id]');
         if (video.closest('[data-self-name]') || (tile && (SELF_MARKER_RE.test(tile.textContent || '') ||
             tile.hasAttribute?.('data-self-name') || tile.querySelector?.('[data-self-name]')))) camera = true;
+        if (tile?.querySelectorAll && !tile.querySelector('[data-participant-id]') &&
+            (participantMetadata.has(tile.getAttribute('data-participant-id')) || extractNameFromTile(tile))) camera = true;
         const labels = [video.getAttribute('aria-label'), video.closest('[aria-label]')?.getAttribute('aria-label'),
           video.closest('[aria-label*="present" i], [aria-label*="screen" i], [aria-label*="sharing" i], [aria-label*="shared" i]')?.getAttribute('aria-label'),
           video.closest('[aria-label*="camera" i], [aria-label*="webcam" i]')?.getAttribute('aria-label')];
@@ -1312,6 +1313,7 @@
   //   • Avatar is an <img src*="googleusercontent"> inside the tile
   //   • [data-self-name] no longer exists in current Meet builds
   const SELF_MARKER_RE = /You're continuously framed|Backgrounds and effects|Backgrounds and visual effects|frame_person|visual_effects/;
+  const PEOPLE_PANEL_SELECTOR = '[data-panel-id="1"], [data-panel-id="5"]';
 
   function extractNameFromTile(tile) {
     const named = tile.querySelector('[data-participant-name], [data-display-name], [data-self-name]');
@@ -1346,10 +1348,8 @@
     for (const part of parts) {
       // De-duplicate "Satyajit PandaSatyajit Panda" → "Satyajit Panda"
       const half = Math.floor(part.length / 2);
-      if (half > 0 && part.slice(0, half) === part.slice(half)) {
-        const name = part.slice(0, half).trim();
-        if (isRealParticipantName(name) || name.toLowerCase() === 'you') return name;
-      }
+      const name = part.slice(0, half).trim();
+      if (name === part.slice(half).trim() && (isRealParticipantName(name) || name.toLowerCase() === 'you')) return name;
       if (isRealParticipantName(part) || part.toLowerCase() === 'you') return part;
     }
     return '';
@@ -1357,13 +1357,15 @@
 
   function readPeoplePanel() {
     const people = [];
-    const panel = document.querySelector('[data-panel-id="5"]');
-    for (const row of panel?.querySelectorAll('[role="listitem"][aria-label]') || []) {
+    const rows = [...document.querySelectorAll(PEOPLE_PANEL_SELECTOR)]
+      .flatMap(panel => [...panel.querySelectorAll('[role="listitem"][aria-label]')]);
+    for (const row of rows) {
       const idNode = row.matches('[data-participant-id]') ? row : row.querySelector('[data-participant-id]');
       const participantId = idNode?.getAttribute('data-participant-id');
       const name = row.getAttribute('aria-label').trim();
       if (participantId && name && name.length <= 100 && !/^(?:spaces|devices)\//.test(name)) {
-        people.push({ participantId, name, avatarUrl: extractAvatarFromTile(row), isSelf: isSelfTile(row) });
+        const isSelf = isSelfTile(row) || (!name.includes('(You)') && /\(You\)(?:\s|$)/i.test(row.innerText || ''));
+        people.push({ participantId, name, avatarUrl: extractAvatarFromTile(row), isSelf });
       }
     }
     return people;
@@ -1397,7 +1399,7 @@
   function getMeetTiles() {
     const out = [];
     document.querySelectorAll('[data-participant-id]').forEach(tile => {
-      if (tile.closest('[data-panel-id="5"]') || tile.querySelector('[data-participant-id]')) return;
+      if (tile.closest(PEOPLE_PANEL_SELECTOR) || tile.querySelector('[data-participant-id]')) return;
       const name = extractNameFromTile(tile);
       const avatarUrl = extractAvatarFromTile(tile);
       if (!name && !avatarUrl) return;
@@ -1878,7 +1880,7 @@
     const speakers = [];
     // Get all tiles and filter to only leaf-most tiles (to prevent parent container matching leakage)
     const allTiles = Array.from(document.querySelectorAll('[data-participant-id]'));
-    const tiles = allTiles.filter(tile => !tile.closest('[data-panel-id="5"]') && !tile.querySelector('[data-participant-id]'));
+    const tiles = allTiles.filter(tile => !tile.closest(PEOPLE_PANEL_SELECTOR) && !tile.querySelector('[data-participant-id]'));
     
     const localInfo = getLocalUserInfo();
     
@@ -2103,9 +2105,7 @@
     ctx.drawImage(img, sx, sy, drawW, drawH, 0, 0, targetW, targetH);
   }
 
-  function drawVideoFit(ctx, vid, targetW, targetH, top) {
-    const frameHeight = targetH;
-    targetH -= top;
+  function drawVideoFit(ctx, vid, targetW, targetH, left = 0, top = 0) {
     const videoW = vid.videoWidth || targetW;
     const videoH = vid.videoHeight || targetH;
     
@@ -2126,9 +2126,64 @@
     }
     
     ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, targetW, frameHeight);
+    ctx.fillRect(left, top, targetW, targetH);
     
-    ctx.drawImage(vid, x, y + top, drawW, drawH);
+    ctx.drawImage(vid, x + left, y + top, drawW, drawH);
+  }
+
+  function getCameraTiles(session, now) {
+    if (!session?.captureWebcams) return [];
+    if (now >= session.nextCameraScan) {
+      session.nextCameraScan = now + 500;
+      const ownedVideos = new Set(videoProbes.values());
+      session.cameraTiles = [...document.querySelectorAll('video')].flatMap(video => {
+        if (ownedVideos.has(video)) return [];
+        const tile = video.closest('[data-participant-id]');
+        const participantId = tile?.getAttribute('data-participant-id');
+        const track = video.srcObject?.getVideoTracks?.()[0];
+        if (!participantId || !track || !getScreenShareEvidence(track, video).camera) return [];
+        const isSelf = isSelfTile(tile);
+        const info = resolveParticipantFromVideoElement(video);
+        return [{ video, track, tile, participantId, name: (isSelf ? getLocalUserInfo().name : info?.name) || 'Participant' }];
+      });
+    }
+    const shown = new Set();
+    const tracks = new Set();
+    return session.cameraTiles.filter(({ video, track, tile, participantId }) => {
+      if (shown.has(participantId) || tracks.has(track.id) ||
+          (!forceNoScreenShare && track.id === screenShareTrack?.id) || track.readyState !== 'live' || track.muted || !track.enabled ||
+          video.readyState < 2 || !video.videoWidth || !video.videoHeight || video.paused ||
+          video.closest('[data-participant-id]') !== tile || tile.getAttribute('data-participant-id') !== participantId ||
+          !videoContainsTrack(video, track)) return false;
+      shown.add(participantId);
+      tracks.add(track.id);
+      return true;
+    });
+  }
+
+  function drawCameraTiles(ctx, cameras, top, height) {
+    const columns = Math.min(cameras.length, Math.ceil(Math.sqrt(cameras.length * lockedWidth / height * 9 / 16)));
+    const rows = Math.ceil(cameras.length / columns);
+    const tileWidth = Math.min(lockedWidth / columns, height / rows * 16 / 9);
+    const tileHeight = tileWidth * 9 / 16;
+    const gap = Math.min(tileHeight * 0.06, 12);
+    for (const [index, { video, name }] of cameras.entries()) {
+      const row = Math.floor(index / columns);
+      const rowCount = Math.min(columns, cameras.length - row * columns);
+      const x = (lockedWidth - rowCount * tileWidth) / 2 + (index % columns) * tileWidth + gap / 2;
+      const y = top + (height - rows * tileHeight) / 2 + row * tileHeight + gap / 2;
+      const width = tileWidth - gap;
+      const frameHeight = tileHeight - gap;
+      drawVideoFit(ctx, video, width, frameHeight, x, y);
+      const labelHeight = frameHeight * 0.19;
+      ctx.fillStyle = 'rgba(21, 13, 24, 0.85)';
+      ctx.fillRect(x, y + frameHeight - labelHeight, width, labelHeight);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.max(1, Math.floor(labelHeight * 0.65))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(name, x + width / 2, y + frameHeight - labelHeight / 2, width * 0.9);
+    }
   }
 
   // ─── Speakers Overlay Composition ──────────────────────────────────────────
@@ -2394,19 +2449,17 @@
       let showingScreen = false;
       let presentationStrip = 0;
       refreshScreenShareDetection();
+      const cameras = getCameraTiles(activeRecordingSession, now);
+      const speakerStrip = Math.floor(Math.min(lockedHeight * 0.075, lockedWidth / 12));
+      const cameraStrip = cameras.length ? Math.floor(lockedHeight * 0.22) : 0;
       if (!forceNoScreenShare && screenShareTrack && screenShareTrack.readyState === 'live') {
         const probeVid = getVideoElementForScreenShare(screenShareTrack.id);
         if (probeVid) {
-          if (!isResolutionLocked) {
-            lockedWidth = probeVid.videoWidth || 1920;
-            lockedHeight = probeVid.videoHeight || 1080;
-            isResolutionLocked = true;
-            canvasElement.width = lockedWidth;
-            canvasElement.height = lockedHeight;
-            postOut('INFO', `Compositor locked resolution to active screenshare: ${lockedWidth}x${lockedHeight}`);
-          }
-          presentationStrip = Math.floor(Math.min(lockedHeight * 0.075, lockedWidth / 12));
-          drawVideoFit(canvasCtx, probeVid, lockedWidth, lockedHeight, presentationStrip);
+          presentationStrip = speakerStrip;
+          canvasCtx.fillStyle = '#150d18';
+          canvasCtx.fillRect(0, 0, lockedWidth, presentationStrip + cameraStrip);
+          const shareTop = presentationStrip + cameraStrip;
+          drawVideoFit(canvasCtx, probeVid, lockedWidth, lockedHeight - shareTop, 0, shareTop);
           showingScreen = true;
         }
       }
@@ -2421,8 +2474,12 @@
         }
       }
       
+      if (cameras.length) {
+        drawCameraTiles(canvasCtx, cameras, speakerStrip,
+          showingScreen ? cameraStrip : lockedHeight - speakerStrip);
+      }
       // Keep presentation geometry fixed through pauses in speech.
-      if (!showingScreen || presentationStrip) renderSpeakersOverlay(canvasCtx, presentationStrip);
+      renderSpeakersOverlay(canvasCtx, cameras.length ? speakerStrip : presentationStrip);
       
     } catch (err) {
       console.error('[MeetRecorder] Compositor loop error:', err);
@@ -2590,7 +2647,6 @@
       recordingCanvasStream = null;
       canvasElement = null;
       canvasCtx = null;
-      isResolutionLocked = false;
       activeRecordingSession = null;
       // Preparing the next configuration is independent of completion of this
       // saved session. Allocation failure must not suppress its download catalog.
@@ -2725,13 +2781,14 @@
   }
 
   // ─── Recording Pipeline ────────────────────────────────────────────────────
-  async function startRecording(recordingId = currentRecordId) {
+  async function startRecording(recordingId = currentRecordId, captureWebcams = false) {
     if (activeRecordingSession) { postOut('WARN', 'Recording is starting, active or finalizing'); return; }
     if (!recordingId) { postOut('ERROR', 'No recordingId — start aborted'); return; }
     const session = {
       id: recordingId, state: 'starting', outputs: customAudioTracks.map(track => ({
         ...track, targets: Array.from(track.targets || []),
       })),
+      captureWebcams, nextCameraScan: 0, cameraTiles: [],
       recorders: [], main: null, writes: new Set(), kickNodes: [],
       started: false, writeFailed: false, disposed: false,
       activityTimer: null, lossAt: null, lossSeconds: null, startTime: Date.now(),
@@ -2743,7 +2800,6 @@
       clearParticipantIdentities(false);
       scanParticipantTiles(true);
       refreshScreenShareDetection(true);
-      isResolutionLocked = true;
       lockedWidth = 1920;
       lockedHeight = 1080;
       if (!forceNoScreenShare && screenShareTrack?.readyState === 'live') {
@@ -2908,7 +2964,7 @@
           bgImg.src = bgUrl;
           console.log('[MeetRecorder] Loading cozy background from START command');
         }
-        startRecording(recordingId || `rec_${Date.now()}`);
+        startRecording(recordingId || `rec_${Date.now()}`, e.data.captureWebcams === true);
         break;
       case 'STOP':
         stopRecording();

@@ -13,10 +13,14 @@ function meetChat(e) {
   const otherComposer = { parentElement: { querySelector: () => null }, getClientRects: () => [1] };
   const roster = [];
   const people = [];
-  e.document.document.querySelector = selector => selector === '[data-panel-id="5"]'
-    ? { querySelectorAll: () => people } : null;
-  e.document.document.querySelectorAll = selector => selector === '[data-participant-id]' ? roster :
-    composer ? [otherComposer, composer] : [otherComposer];
+  e.document.document.querySelector = () => null;
+  e.document.document.querySelectorAll = selector => {
+    if (selector === '[data-participant-id]') return roster;
+    if (selector.includes('[data-panel-id="1"]')) {
+      return [{ querySelectorAll: () => [] }, { querySelectorAll: () => people }];
+    }
+    return composer ? [otherComposer, composer] : [otherComposer];
+  };
   const open = () => { composer = { id: 'chatTextInput', parentElement: panel, getClientRects: () => [1] }; };
   open();
   return {
@@ -89,6 +93,13 @@ async function start(e, captureChat) {
   await e.page('RECORDING_STARTED', session);
   return session;
 }
+
+test('forwards the webcam selection from START_RECORDING to the page recorder', async () => {
+  const e = environment();
+  await e.page('INJECTED');
+  assert.equal((await e.group.dispatch({ type: 'START_RECORDING', captureWebcams: true })).ok, true);
+  assert.equal(e.posts.findLast(post => post.cmd === 'START').captureWebcams, true);
+});
 
 const htmlDownloads = e => [...e.urls.values()].filter(blob => blob.type.startsWith('text/html'));
 

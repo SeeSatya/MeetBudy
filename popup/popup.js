@@ -42,9 +42,11 @@
   const cardVips           = document.getElementById('cardVips');
   const cardStreams        = document.getElementById('cardStreams');
   const cardCaptureChat    = document.getElementById('cardCaptureChat');
+  const cardCaptureWebcams = document.getElementById('cardCaptureWebcams');
   
   const toggleMyMic        = document.getElementById('toggleMyMic');
   const toggleCaptureChat  = document.getElementById('toggleCaptureChat');
+  const toggleCaptureWebcams = document.getElementById('toggleCaptureWebcams');
   const toggleVoices       = document.getElementById('toggleVoices');
   const toggleVips         = document.getElementById('toggleVips');
   const toggleStreams      = document.getElementById('toggleStreams');
@@ -465,6 +467,7 @@
     cardVips.classList.toggle('active', toggleVips.checked);
     cardStreams.classList.toggle('active', toggleStreams.checked);
     cardCaptureChat.classList.toggle('active', toggleCaptureChat.checked);
+    cardCaptureWebcams.classList.toggle('active', toggleCaptureWebcams.checked);
     
     // VOICEs dependency
     if (toggleVoices.checked) {
@@ -538,7 +541,7 @@
       'meetBudyTracks', 'meetBudyVips', 'meetBudyAdvanceMode',
       'meetBudyToggleMyMic', 'meetBudyToggleVoices',
       'meetBudyToggleVips',  'meetBudyToggleStreams',
-      'meetBudyCaptureChat',
+      'meetBudyCaptureChat', 'meetBudyCaptureWebcams',
       DISCLAIMER_ACKNOWLEDGED_KEY,
     ];
     chrome.storage.local.get(KEYS, (data) => {
@@ -551,6 +554,7 @@
       // ── Restore toggle states; Voices & Streams default to ON ──────────
       toggleMyMic.checked   = data.meetBudyToggleMyMic  ?? false;
       toggleCaptureChat.checked = data.meetBudyCaptureChat === true;
+      toggleCaptureWebcams.checked = data.meetBudyCaptureWebcams === true;
       toggleVoices.checked  = data.meetBudyToggleVoices  !== undefined ? data.meetBudyToggleVoices  : true;
       toggleVips.checked    = data.meetBudyToggleVips    ?? false;
       toggleStreams.checked  = data.meetBudyToggleStreams  !== undefined ? data.meetBudyToggleStreams  : true;
@@ -582,6 +586,7 @@
     isPausedState = isPaused;
     isRecording = true;
     toggleCaptureChat.disabled = true;
+    toggleCaptureWebcams.disabled = true;
     btnRecord.className = 'btn-record-circle recording';
     btnRecord.title = 'Stop Recording';
     btnRecord.removeAttribute('disabled');
@@ -594,6 +599,7 @@
   function exitRecordingUI() {
     isRecording = false;
     toggleCaptureChat.disabled = false;
+    toggleCaptureWebcams.disabled = false;
     activeRecordingId = null;
     activeRecordingContextId = null;
     activeRecordingTabId = null;
@@ -772,6 +778,7 @@
         setMsg(`❌ ${message || payload.message}`, 'error');
         if (isRecording) exitRecordingUI();
         toggleCaptureChat.disabled = false;
+        toggleCaptureWebcams.disabled = false;
         resetTimer();
         btnRecord.removeAttribute('disabled');
         break;
@@ -802,9 +809,15 @@
         syncTracksWithTab(); // send final tracks config
         syncVipsWithTab(); // send final VIPs list
         toggleCaptureChat.disabled = true;
-        chrome.runtime.sendMessage({ type: 'START_RECORDING', captureChat: toggleCaptureChat.checked }, (resp) => {
+        toggleCaptureWebcams.disabled = true;
+        chrome.runtime.sendMessage({
+          type: 'START_RECORDING',
+          captureChat: toggleCaptureChat.checked,
+          captureWebcams: toggleCaptureWebcams.checked,
+        }, (resp) => {
           if (chrome.runtime.lastError || !resp?.ok) {
             toggleCaptureChat.disabled = false;
+            toggleCaptureWebcams.disabled = false;
             btnRecord.removeAttribute('disabled');
             setMsg('❌ Could not start recording: ' + (resp?.error || 'make sure Google Meet is open'), 'error');
           }
@@ -946,6 +959,10 @@
     toggleCaptureChat.addEventListener('change', () => {
       syncCardStyles();
       chrome.storage.local.set({ meetBudyCaptureChat: toggleCaptureChat.checked });
+    });
+    toggleCaptureWebcams.addEventListener('change', () => {
+      syncCardStyles();
+      chrome.storage.local.set({ meetBudyCaptureWebcams: toggleCaptureWebcams.checked });
     });
     toggleMyMic.addEventListener('change', () => handleToggleChange('MY_MIC', toggleMyMic));
     toggleVoices.addEventListener('change', () => handleToggleChange('VOICES', toggleVoices));

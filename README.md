@@ -1,6 +1,6 @@
 # Meet Budy — Google Meet Recorder
 
-Record Google Meet presentations and available meeting audio locally with an unpacked Chrome Manifest V3 extension. No build step or recording server is required. Your microphone is excluded by default and can be enabled with **YOUR MIC**.
+Record Google Meet presentations, webcams, and available meeting audio locally with an unpacked Chrome Manifest V3 extension. No build step or recording server is required. Your microphone is excluded by default and can be enabled with **YOUR MIC**.
 
 ## Installation
 
@@ -16,7 +16,7 @@ After updating the source, reload the extension in `chrome://extensions` and har
 1. Join a Google Meet meeting where participants have agreed to recording.
 2. Open the Meet Budy popup. Use **Refresh** if media is missing.
 3. On first use, read the recording-permission notice and click **OK**.
-4. Choose whether to include your microphone, meeting voices, and presentation video. Configure additional audio outputs or VIPs if needed.
+4. Choose whether to include your microphone, meeting voices, presentation video, and webcams. Configure additional audio outputs or VIPs if needed.
 5. Start recording. A detected presentation appears below a strip for active speakers. Without a presentation, active speaker cards appear over the background.
 6. Pause/resume as needed, then stop recording and wait for saving to finish.
 7. Check the downloaded files before deleting any retained recording data.
@@ -26,7 +26,7 @@ After updating the source, reload the extension in `chrome://extensions` and har
 | Detected presentation | Included when **STREAMs** is enabled |
 | Available remote audio | Included by default; **VOICEs** controls recording mute |
 | Your microphone | Excluded by default; **YOUR MIC** uses the microphone track Meet is sending |
-| Your webcam | Excluded from presentation capture when identifiable as a local camera preview |
+| Participant webcams | Turn on **Webcams** before recording to include live camera tiles that Meet renders, including your own when visible. Camera video appears in a grid or in a strip above the presentation. |
 | Active speaker names/photos | Drawn into the video above the presentation or over the background |
 
 Muting your microphone inside Meet prevents it from sending your voice. Meet Budy does not acquire a separate microphone stream. Recording mute controls do not mute what other meeting participants hear.

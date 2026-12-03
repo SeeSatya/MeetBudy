@@ -336,6 +336,7 @@
   // Keep this in the isolated world so message content never enters page events or logs.
   const CHAT_COMPOSER = '#chatTextInput, textarea[aria-label*="message" i], textarea[placeholder*="message" i], [contenteditable="true"][aria-label*="message" i], textarea[jsname]';
   const CHAT_ROW = '[data-message-id]';
+  const PEOPLE_PANEL_SELECTOR = '[data-panel-id="1"], [data-panel-id="5"]';
   const CHAT_LIMIT = 10_000;
   const CHAT_SUFFIX = '__chat';
   const CHAT_AUTHOR = '[data-sender-name], [data-author-name], [data-message-author], [data-display-name], .poVWob, .YTbUzc';
@@ -403,8 +404,9 @@
   }
 
   function readChatPeoplePanel(chat) {
-    const panel = document.querySelector('[data-panel-id="5"]');
-    for (const row of panel?.querySelectorAll('[role="listitem"][aria-label]') || []) {
+    const rows = [...document.querySelectorAll(PEOPLE_PANEL_SELECTOR)]
+      .flatMap(panel => [...panel.querySelectorAll('[role="listitem"][aria-label]')]);
+    for (const row of rows) {
       const idNode = row.matches('[data-participant-id]') ? row : row.querySelector('[data-participant-id]');
       const id = idNode?.getAttribute('data-participant-id');
       const sender = row.getAttribute('aria-label').trim();
@@ -422,7 +424,7 @@
     const profiles = [...chat.people.values()];
     for (const tile of document.querySelectorAll('[data-participant-id]')) {
       const id = tile.getAttribute('data-participant-id');
-      if (!id || tile.closest?.('[data-panel-id="5"]') || tile.querySelector('[data-participant-id]')) continue;
+      if (!id || tile.closest?.(PEOPLE_PANEL_SELECTOR) || tile.querySelector('[data-participant-id]')) continue;
       const label = tile.querySelector('[aria-label^="More options for"]')?.getAttribute('aria-label');
       const sender = tile.getAttribute('data-participant-name')?.trim() || tile.getAttribute('data-display-name')?.trim() ||
         profileName(tile.querySelector('[data-participant-name], [data-display-name], [data-self-name]'))
@@ -1151,7 +1153,11 @@ ${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
         savePendingCombine({ recordingId: id, mimeType: 'video/webm', secondaries: [], state: 'preparing', createdAt: Date.now(), nextPromptAt: 0 })
           .then(() => {
             if (startRequested !== id) { cleanupJob(id).catch(() => {}); throw new Error('Recording start cancelled'); }
-            const accepted = sendCmd('START', { recordingId: id, bgUrl: chrome.runtime.getURL('background_image.png') });
+            const accepted = sendCmd('START', {
+              recordingId: id,
+              bgUrl: chrome.runtime.getURL('background_image.png'),
+              captureWebcams: message.captureWebcams === true,
+            });
             if (!accepted) { startRequested = null; cleanupJob(id).catch(() => {}); throw new Error('Recorder is not ready'); }
             startDispatched = true;
             sendResponse({ ok: true });
