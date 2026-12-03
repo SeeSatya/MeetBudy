@@ -521,7 +521,7 @@ for (const paused of [false, true]) {
     const e = setup({loadedAvatars: true}), pc = new e.window.RTCPeerConnection();
     pc.connectionState = 'connected';
     const audio = new e.Track('audio'); pc.receive(audio);
-    const alice = tile(e, 'alice', 'Alice', {speaking: true}), bob = tile(e, 'bob', 'Bob');
+    const alice = tile(e, 'alice', 'Alice', {speaking: true}), bob = tile(e, 'bob', 'Bob', {avatar: avatar('Bob')});
     e.command('SET_AUDIO_TRACKS', {list: [
       {id: 1, name: 'Alice', targets: ['Alice']}, {id: 2, name: 'Bob', targets: ['Bob']},
     ]});
@@ -539,15 +539,48 @@ for (const paused of [false, true]) {
       e.a.audioLevels.set(audio.id, 0.2); await refresh(e);
       if (!paused) e.a.state().timerWorker.onmessage({data: 'tick'});
     }
-    assertIdentity(e, audio, 'Bob', null);
+    assertIdentity(e, audio, 'Bob', avatar('Bob'));
     const gain = e.a.trackGainNodes.get(audio.id);
     assert.equal(gain.edges.has(e.a.trackMixers.get(1)), false);
     assert.equal(gain.edges.has(e.a.trackMixers.get(2)), true);
-    assert.equal(e.canvasCalls.some(call => call.name === 'fillText'), false);
-    if (!paused) assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0] === probe));
+    if (paused) {
+      assert.equal(e.canvasCalls.length, 0);
+    } else {
+      const slide = e.canvasCalls.find(call => call.name === 'drawImage' && call.args[0] === probe);
+      const photo = e.canvasCalls.find(call => call.name === 'drawImage' && call.args[0].src === avatar('Bob', 200));
+      assert.ok(slide && photo);
+      assert.ok(photo.args[2] + photo.args[4] <= slide.args[2], 'the round photo fits above the slide');
+      assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Bob'));
+    }
     await stop(e);
   });
 }
+
+test('People panel supplies a name and photo for a media tile with the same participant ID', async () => {
+  const e = setup({loadedAvatars: true});
+  const view = remote(e, '', {id: 'maya'});
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', '5');
+  const row = document.createElement('div');
+  row.setAttribute('role', 'listitem');
+  row.setAttribute('aria-label', 'Maya Rao');
+  row.setAttribute('data-participant-id', 'maya');
+  const photo = document.createElement('img');
+  photo.src = avatar('Maya');
+  row.appendChild(photo);
+  panel.appendChild(row);
+  document.body.appendChild(panel);
+  await start(e);
+  assertIdentity(e, view.audio, 'Maya Rao', avatar('Maya'));
+  panel.remove();
+  await refresh(e);
+  e.a.audioLevels.set(view.audio.id, 0.2);
+  render(e);
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  await stop(e);
+});
 
 test('Track retirement and repeated sessions release identity timers, images, scores and cards', async () => {
   const e = setup({loadedAvatars: true}); const alice = remote(e, 'Alice', {avatar: avatar('Alice')});

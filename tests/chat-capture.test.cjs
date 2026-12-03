@@ -12,7 +12,9 @@ function meetChat(e) {
   };
   const otherComposer = { parentElement: { querySelector: () => null }, getClientRects: () => [1] };
   const roster = [];
-  e.document.document.querySelector = () => null;
+  const people = [];
+  e.document.document.querySelector = selector => selector === '[data-panel-id="5"]'
+    ? { querySelectorAll: () => people } : null;
   e.document.document.querySelectorAll = selector => selector === '[data-participant-id]' ? roster :
     composer ? [otherComposer, composer] : [otherComposer];
   const open = () => { composer = { id: 'chatTextInput', parentElement: panel, getClientRects: () => [1] }; };
@@ -20,6 +22,13 @@ function meetChat(e) {
   return {
     open,
     close() { composer = null; },
+    personRow(id, name, avatar) {
+      people.push({
+        matches: () => true,
+        getAttribute: attr => attr === 'data-participant-id' ? id : name,
+        querySelector: selector => selector.startsWith('img') ? { src: avatar } : null,
+      });
+    },
     participant(id, name, avatar) {
       roster.push({
         getAttribute: attr => attr === 'data-participant-id' ? id : null,
@@ -28,10 +37,11 @@ function meetChat(e) {
       });
     },
     account(name, avatar) {
-      e.document.document.querySelector = () => ({
+      const querySelector = e.document.document.querySelector;
+      e.document.document.querySelector = selector => selector.includes('Google Account') ? {
         getAttribute: () => 'Google Account: ' + name + ' (email@example.test)',
         querySelector: () => ({ src: avatar }),
-      });
+      } : querySelector(selector);
     },
     add(id, sender, text, pending = false, senderId = null, controls = null, classicHeader = null) {
       const group = {
@@ -212,4 +222,35 @@ test('backfills a classic grouped sender and embeds a timed profile drawing in t
   assert.match(bytes, /Maya Rao.*Third line…/);
   assert.match(bytes, /\\pos\(51,638\).*\\p1/);
   assert.doesNotMatch(bytes, /Fourth line|Unknown sender/);
+});
+
+test('includes the People panel photo discovered at stop when it finishes loading during export', async () => {
+  const e = environment();
+  const chat = meetChat(e);
+  let photo;
+  e.context.Image = class {
+    naturalWidth = 32;
+    naturalHeight = 32;
+    set src(url) { photo = this; this.url = url; }
+  };
+  const create = e.document.document.createElement;
+  e.document.document.createElement = tag => tag === 'canvas' ? {
+    getContext: () => ({
+      drawImage() {},
+      getImageData: () => ({ data: new Uint8Array(20 * 20 * 4).fill(255) }),
+    }),
+  } : create(tag);
+  const session = await start(e, true);
+  chat.add('first', 'Maya Rao', 'See you in class', false, 'maya');
+  await e.time.advance(500);
+  chat.close();
+  chat.personRow('maya', 'Maya Rao', 'https://lh3.googleusercontent.com/maya');
+  await e.command('STOP_RECORDING');
+  e.seed(session.recordingId);
+  const saving = e.page('RECORDING_STOPPED', session);
+  assert.equal(photo.url, 'https://lh3.googleusercontent.com/maya');
+  photo.onload();
+  await saving;
+  const video = [...e.urls.values()].find(blob => blob.type === 'video/x-matroska');
+  assert.match(Buffer.from(await video.arrayBuffer()).toString(), /\\pos\(51,638\).*\\p1/);
 });

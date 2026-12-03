@@ -402,12 +402,27 @@
     return { id, sender, avatarUrl, self: self || /^you$/i.test(sender) };
   }
 
-  function resolveChatProfiles(messages) {
+  function readChatPeoplePanel(chat) {
+    const panel = document.querySelector('[data-panel-id="5"]');
+    for (const row of panel?.querySelectorAll('[role="listitem"][aria-label]') || []) {
+      const idNode = row.matches('[data-participant-id]') ? row : row.querySelector('[data-participant-id]');
+      const id = idNode?.getAttribute('data-participant-id');
+      const sender = row.getAttribute('aria-label').trim();
+      if (!id || !sender || sender.length > 100 || /^(?:spaces|devices)\//.test(sender)) continue;
+      const previous = chat.people.get(id);
+      const avatarUrl = profilePhoto(row) || (previous?.sender === sender ? previous.avatarUrl : null);
+      chat.people.delete(id);
+      chat.people.set(id, { id, sender, avatarUrl });
+      if (chat.people.size > 200) chat.people.delete(chat.people.keys().next().value);
+    }
+  }
+
+  function resolveChatProfiles(chat, messages) {
     if (!messages.length) return;
-    const profiles = [];
+    const profiles = [...chat.people.values()];
     for (const tile of document.querySelectorAll('[data-participant-id]')) {
       const id = tile.getAttribute('data-participant-id');
-      if (!id || tile.querySelector('[data-participant-id]')) continue;
+      if (!id || tile.closest?.('[data-panel-id="5"]') || tile.querySelector('[data-participant-id]')) continue;
       const label = tile.querySelector('[aria-label^="More options for"]')?.getAttribute('aria-label');
       const sender = tile.getAttribute('data-participant-name')?.trim() || tile.getAttribute('data-display-name')?.trim() ||
         profileName(tile.querySelector('[data-participant-name], [data-display-name], [data-self-name]'))
@@ -436,6 +451,14 @@
     image.crossOrigin = 'anonymous';
     image.referrerPolicy = 'no-referrer';
     chat.avatars.set(url, null);
+    let finish;
+    chat.avatarLoads.set(url, new Promise(resolve => { finish = resolve; }));
+    const settled = () => {
+      chat.avatarLoads.delete(url);
+      image.onload = image.onerror = null;
+      finish();
+    };
+    image.onerror = settled;
     image.onload = () => {
       try {
         const canvas = document.createElement('canvas');
@@ -454,13 +477,28 @@
         chat.avatars.set(url, pixels);
       } catch (_) {
         // A blocked or unreadable image leaves the sender name available.
+      } finally {
+        settled();
       }
     };
     image.src = url;
   }
 
+  async function includeChatAvatars(chat, messages) {
+    const urls = new Set(messages.map(message => message.avatarUrl).filter(Boolean));
+    for (const url of urls) preloadChatAvatar(chat, url);
+    const loads = [...urls].map(url => chat.avatarLoads.get(url)).filter(Boolean);
+    if (loads.length) {
+      let timer;
+      await Promise.race([Promise.all(loads), new Promise(resolve => { timer = setTimeout(resolve, 750); })]);
+      clearTimeout(timer);
+    }
+    for (const message of messages) message.avatarPixels = chat.avatars.get(message.avatarUrl);
+  }
+
   function scanChat(chat, now = Date.now()) {
     if (chat.limited || chat.stopped) return;
+    readChatPeoplePanel(chat);
     const composers = Array.from(document.querySelectorAll(CHAT_COMPOSER)).filter(node => node.getClientRects().length);
     let composer = composers.includes(chat.composer) ? chat.composer :
       composers.find(node => node.id === 'chatTextInput') || composers[0];
@@ -525,13 +563,13 @@
       chat.characters += text.length;
     }
     const profiles = [...unresolved, ...chat.messages.slice(firstNew)];
-    resolveChatProfiles(profiles);
+    resolveChatProfiles(chat, profiles);
     for (const message of profiles) preloadChatAvatar(chat, message.avatarUrl);
   }
 
   function startChat(recordingId, startedAt) {
     const chat = { recordingId, startedAt, pausedAt: null, pausedMs: 0, seen: new Set(), byRow: new Map(),
-      avatars: new Map(), messages: [], characters: 0 };
+      avatars: new Map(), avatarLoads: new Map(), people: new Map(), messages: [], characters: 0 };
     activeChat = chat;
     const tick = () => {
       scanChat(chat);
@@ -981,17 +1019,19 @@ ${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
           const stoppedAt = data?.stoppedAt || Date.now();
           const secondaries = Array.isArray(data?.secondaries) ? data.secondaries : [];
           if (!rid) break;
-          let chatMessages;
+          let chatMessages, finishedChat;
           if (activeChat?.recordingId === rid) {
             const chat = activeChat;
+            finishedChat = chat;
             activeChat = null;
             stopChat(chat);
             try {
               const filename = `meet-recording-${recordingTimestamp(started)}_chat.html`;
               const messages = chat.messages.filter(message => message.observedAt <= stoppedAt);
-              resolveChatProfiles(messages.filter(message => !message.sender || !message.avatarUrl));
+              readChatPeoplePanel(chat);
+              resolveChatProfiles(chat, messages.filter(message => !message.sender || !message.avatarUrl));
               chatMessages = messages.map(({ elapsed, sender, text, avatarUrl }) =>
-                ({ elapsed, sender: sender || 'Unknown sender', text, avatarUrl, avatarPixels: chat.avatars.get(avatarUrl) }));
+                ({ elapsed, sender: sender || 'Unknown sender', text, avatarUrl }));
               const count = downloadChat(chatMessages, chat.limited, filename);
               toPopup('LOG', count || chat.limited
                 ? { text: `Chat transcript download started (${count} ${count === 1 ? 'message' : 'messages'}): ${filename}` }
@@ -1010,6 +1050,7 @@ ${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
           savingOutputs.add(rid);
           try {
             if (chatMessages?.length) {
+              await includeChatAvatars(finishedChat, chatMessages);
               await saveChunk(chatMessages, rid + CHAT_SUFFIX).catch(error => {
                 toPopup('LOG', { level: 'warn', text: 'Could not retain chat for recovery or audio combining: ' + error.message });
               });

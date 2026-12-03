@@ -17,7 +17,7 @@ After updating the source, reload the extension in `chrome://extensions` and har
 2. Open the Meet Budy popup. Use **Refresh** if media is missing.
 3. On first use, read the recording-permission notice and click **OK**.
 4. Choose whether to include your microphone, meeting voices, and presentation video. Configure additional audio outputs or VIPs if needed.
-5. Start recording. A presentation appears when detected; otherwise the recording uses the background with active speaker cards.
+5. Start recording. A detected presentation appears below a strip for active speakers. Without a presentation, active speaker cards appear over the background.
 6. Pause/resume as needed, then stop recording and wait for saving to finish.
 7. Check the downloaded files before deleting any retained recording data.
 
@@ -27,7 +27,7 @@ After updating the source, reload the extension in `chrome://extensions` and har
 | Available remote audio | Included by default; **VOICEs** controls recording mute |
 | Your microphone | Excluded by default; **YOUR MIC** uses the microphone track Meet is sending |
 | Your webcam | Excluded from presentation capture when identifiable as a local camera preview |
-| Active speaker names/photos | Shown over the background, while no presentation is being drawn |
+| Active speaker names/photos | Drawn into the video above the presentation or over the background |
 
 Muting your microphone inside Meet prevents it from sending your voice. Meet Budy does not acquire a separate microphone stream. Recording mute controls do not mute what other meeting participants hear.
 
@@ -42,6 +42,8 @@ Capture starts from the current chat view and skips messages from before recordi
 At recording startup, Meet Budy scans available participant metadata and begins loading profile photos before capture. During recording it refreshes identities independently of speech, including while presenting or paused. New tiles, later names/photos, and changes to existing media bindings update the cache. Stopping releases the session's refresh work and cached speaker state.
 
 Direct media-to-tile associations take priority. Camera-off speakers without a direct association require repeated, unambiguous audio/active-speaker evidence. The recorder uses a name/initial or generic speaker fallback while identity or image data is unavailable.
+
+If a name or photo is missing, opening Meet's **People** panel during the recording gives Meet Budy another source of participant profiles. It matches People entries to video tiles by participant ID and also uses the profiles for chat captions when it can identify the sender.
 
 Failed photo requests retry after a short delay; stalled requests are replaced so they can recover during the same recording. Proven identities remain attached to live incoming tracks across Stop/Start, while image requests and speaker history are released between sessions.
 

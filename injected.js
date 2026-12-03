@@ -1355,6 +1355,20 @@
     return '';
   }
 
+  function readPeoplePanel() {
+    const people = [];
+    const panel = document.querySelector('[data-panel-id="5"]');
+    for (const row of panel?.querySelectorAll('[role="listitem"][aria-label]') || []) {
+      const idNode = row.matches('[data-participant-id]') ? row : row.querySelector('[data-participant-id]');
+      const participantId = idNode?.getAttribute('data-participant-id');
+      const name = row.getAttribute('aria-label').trim();
+      if (participantId && name && name.length <= 100 && !/^(?:spaces|devices)\//.test(name)) {
+        people.push({ participantId, name, avatarUrl: extractAvatarFromTile(row), isSelf: isSelfTile(row) });
+      }
+    }
+    return people;
+  }
+
   const originalAvatarUrls = new Map();
 
   function extractAvatarFromTile(tile) {
@@ -1383,7 +1397,7 @@
   function getMeetTiles() {
     const out = [];
     document.querySelectorAll('[data-participant-id]').forEach(tile => {
-      if (tile.querySelector('[data-participant-id]')) return;
+      if (tile.closest('[data-panel-id="5"]') || tile.querySelector('[data-participant-id]')) return;
       const name = extractNameFromTile(tile);
       const avatarUrl = extractAvatarFromTile(tile);
       if (!name && !avatarUrl) return;
@@ -1580,9 +1594,11 @@
     const now = Date.now();
     if (!force && now - lastTileScanTime < 1000) return;
     lastTileScanTime = now;
+    const people = readPeoplePanel();
+    people.forEach(rememberParticipant);
     const tiles = getMeetTiles();
     tiles.forEach(rememberParticipant);
-    localParticipantCached = getLocalUserInfo(true, tiles);
+    localParticipantCached = getLocalUserInfo(true, [...tiles, ...people].map(tile => participantMetadata.get(tile.participantId) || tile));
     if (localParticipantCached.avatarUrl) getAvatarImage(localParticipantCached.avatarUrl, true);
 
     // Record *all* visible bindings, including missing metadata and conflicts.
@@ -1810,10 +1826,11 @@
   function extractNameAndAvatarFromTile(tileEl) {
     if (!tileEl) return null;
     if (tileEl.hasAttribute('data-participant-id')) {
-      const name = extractNameFromTile(tileEl);
+      const participantId = tileEl.getAttribute('data-participant-id');
+      const name = extractNameFromTile(tileEl) || participantMetadata.get(participantId)?.name;
       return name ? {
         name, avatarUrl: extractAvatarFromTile(tileEl),
-        participantId: tileEl.getAttribute('data-participant-id'), isSelf: isSelfTile(tileEl),
+        participantId, isSelf: isSelfTile(tileEl),
       } : null;
     }
     
@@ -1861,7 +1878,7 @@
     const speakers = [];
     // Get all tiles and filter to only leaf-most tiles (to prevent parent container matching leakage)
     const allTiles = Array.from(document.querySelectorAll('[data-participant-id]'));
-    const tiles = allTiles.filter(tile => !tile.querySelector('[data-participant-id]'));
+    const tiles = allTiles.filter(tile => !tile.closest('[data-panel-id="5"]') && !tile.querySelector('[data-participant-id]'));
     
     const localInfo = getLocalUserInfo();
     
@@ -2086,7 +2103,9 @@
     ctx.drawImage(img, sx, sy, drawW, drawH, 0, 0, targetW, targetH);
   }
 
-  function drawVideoFit(ctx, vid, targetW, targetH) {
+  function drawVideoFit(ctx, vid, targetW, targetH, top) {
+    const frameHeight = targetH;
+    targetH -= top;
     const videoW = vid.videoWidth || targetW;
     const videoH = vid.videoHeight || targetH;
     
@@ -2107,9 +2126,9 @@
     }
     
     ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.fillRect(0, 0, targetW, frameHeight);
     
-    ctx.drawImage(vid, x, y, drawW, drawH);
+    ctx.drawImage(vid, x, y + top, drawW, drawH);
   }
 
   // ─── Speakers Overlay Composition ──────────────────────────────────────────
@@ -2170,7 +2189,7 @@
 
   }
 
-  function renderSpeakersOverlay(ctx) {
+  function renderSpeakersOverlay(ctx, presentationStrip = 0) {
     const now = Date.now();
     scanParticipantTiles();
     updateSpeakerCorrelation();
@@ -2262,6 +2281,27 @@
     });
     
     if (speakersToShow.length === 0) return;
+
+    if (presentationStrip) {
+      const speakers = speakersToShow.sort((a, b) => b.lastSpokenTime - a.lastSpokenTime).slice(0, 4);
+      const height = presentationStrip;
+      const width = Math.min(height * 4, lockedWidth / speakers.length);
+      const start = (lockedWidth - speakers.length * width) / 2;
+      ctx.save();
+      ctx.fillStyle = '#150d18';
+      ctx.fillRect(0, 0, lockedWidth, height);
+      for (const [index, speaker] of speakers.entries()) {
+        const x = start + index * width;
+        drawAvatar(ctx, x + height * 0.18, height * 0.15, height * 0.7, speaker.name, speaker.avatarUrl, '#d8b4fe', 1);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${Math.max(1, Math.floor(height * 0.32))}px sans-serif`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(speaker.name, x + height, height / 2, width - height * 1.1);
+      }
+      ctx.restore();
+      return;
+    }
     
     // 4. Render vertical cards in a beautiful centered grid with dynamic sizing
     const useCompact = speakersToShow.length > 4;
@@ -2352,6 +2392,7 @@
 
     try {
       let showingScreen = false;
+      let presentationStrip = 0;
       refreshScreenShareDetection();
       if (!forceNoScreenShare && screenShareTrack && screenShareTrack.readyState === 'live') {
         const probeVid = getVideoElementForScreenShare(screenShareTrack.id);
@@ -2364,7 +2405,8 @@
             canvasElement.height = lockedHeight;
             postOut('INFO', `Compositor locked resolution to active screenshare: ${lockedWidth}x${lockedHeight}`);
           }
-          drawVideoFit(canvasCtx, probeVid, lockedWidth, lockedHeight);
+          presentationStrip = Math.floor(Math.min(lockedHeight * 0.075, lockedWidth / 12));
+          drawVideoFit(canvasCtx, probeVid, lockedWidth, lockedHeight, presentationStrip);
           showingScreen = true;
         }
       }
@@ -2379,13 +2421,8 @@
         }
       }
       
-      // Only render speaker overlays when NO screen share is active. While a
-      // presentation is on screen, the user explicitly does not want speaker
-      // name/avatar cards covering the slides. On the cozy-background fallback,
-      // overlays render normally so viewers still know who's talking.
-      if (!showingScreen) {
-        renderSpeakersOverlay(canvasCtx);
-      }
+      // Keep presentation geometry fixed through pauses in speech.
+      if (!showingScreen || presentationStrip) renderSpeakersOverlay(canvasCtx, presentationStrip);
       
     } catch (err) {
       console.error('[MeetRecorder] Compositor loop error:', err);
