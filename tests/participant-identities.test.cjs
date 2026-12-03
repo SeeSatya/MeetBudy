@@ -640,8 +640,14 @@ test('Webcams record decoded local and remote tiles alongside a presentation', a
   assert.equal(grid.some(args => args[0] === probe), false);
   await stop(e);
 
-  await start(e);
-  assert.equal(frame().some(args => args[0] === alice.media || args[0] === preview.media), false);
+  e.command('FORCE_NO_SCREEN_SHARE', {enabled: false});
+  e.command('START', {recordingId: 'presentation-with-webcams-off', captureWebcams: false});
+  await e.settle();
+  const shareOnly = frame();
+  assert.equal(shareOnly.some(args => args[0] === alice.media || args[0] === preview.media), false);
+  const fullShare = shareOnly.find(args => args[0] === probe);
+  assert.ok(fullShare);
+  assert.ok(fullShare[2] < shareTop && fullShare[4] > slides[4]);
   await stop(e);
 });
 

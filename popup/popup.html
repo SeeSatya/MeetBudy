@@ -736,6 +736,16 @@
         </div>
         <div class="settings-row">
           <div class="col-text">
+            <label class="label" for="toggleCaptureWebcams">Webcams</label>
+            <span class="hint" id="webcamCaptureHint">Include live cameras, including yours, above screen shares.</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleCaptureWebcams" aria-describedby="webcamCaptureHint" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="settings-row">
+          <div class="col-text">
             <span class="label">Re-inject Recorder</span>
             <span class="hint">Use after Meet reloads if detection stops</span>
           </div>
@@ -820,19 +830,6 @@
         <div class="card-label">STREAMs</div>
         <label class="switch">
           <input type="checkbox" id="toggleStreams" />
-          <span class="slider"></span>
-        </label>
-      </div>
-    </div>
-
-    <div id="cardCaptureWebcams" class="toggle-card" title="Include live camera tiles, including yours.">
-      <div class="card-icon-wrapper" aria-hidden="true">
-        <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><path d="M4 5h12a2 2 0 0 1 2 2v2l4-3v12l-4-3v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/></svg>
-      </div>
-      <div class="card-right">
-        <label class="card-label" for="toggleCaptureWebcams">Webcams</label>
-        <label class="switch">
-          <input type="checkbox" id="toggleCaptureWebcams" aria-description="Include live camera tiles, including yours." />
           <span class="slider"></span>
         </label>
       </div>

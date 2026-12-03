@@ -42,7 +42,6 @@
   const cardVips           = document.getElementById('cardVips');
   const cardStreams        = document.getElementById('cardStreams');
   const cardCaptureChat    = document.getElementById('cardCaptureChat');
-  const cardCaptureWebcams = document.getElementById('cardCaptureWebcams');
   
   const toggleMyMic        = document.getElementById('toggleMyMic');
   const toggleCaptureChat  = document.getElementById('toggleCaptureChat');
@@ -467,7 +466,6 @@
     cardVips.classList.toggle('active', toggleVips.checked);
     cardStreams.classList.toggle('active', toggleStreams.checked);
     cardCaptureChat.classList.toggle('active', toggleCaptureChat.checked);
-    cardCaptureWebcams.classList.toggle('active', toggleCaptureWebcams.checked);
     
     // VOICEs dependency
     if (toggleVoices.checked) {
@@ -551,10 +549,10 @@
         toggleAdvanceMode.checked = data.meetBudyAdvanceMode;
       }
 
-      // ── Restore toggle states; Voices & Streams default to ON ──────────
+      // Restore recording preferences.
       toggleMyMic.checked   = data.meetBudyToggleMyMic  ?? false;
       toggleCaptureChat.checked = data.meetBudyCaptureChat === true;
-      toggleCaptureWebcams.checked = data.meetBudyCaptureWebcams === true;
+      toggleCaptureWebcams.checked = data.meetBudyCaptureWebcams !== false;
       toggleVoices.checked  = data.meetBudyToggleVoices  !== undefined ? data.meetBudyToggleVoices  : true;
       toggleVips.checked    = data.meetBudyToggleVips    ?? false;
       toggleStreams.checked  = data.meetBudyToggleStreams  !== undefined ? data.meetBudyToggleStreams  : true;
@@ -961,7 +959,6 @@
       chrome.storage.local.set({ meetBudyCaptureChat: toggleCaptureChat.checked });
     });
     toggleCaptureWebcams.addEventListener('change', () => {
-      syncCardStyles();
       chrome.storage.local.set({ meetBudyCaptureWebcams: toggleCaptureWebcams.checked });
     });
     toggleMyMic.addEventListener('change', () => handleToggleChange('MY_MIC', toggleMyMic));

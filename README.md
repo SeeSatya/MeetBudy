@@ -16,7 +16,7 @@ After updating the source, reload the extension in `chrome://extensions` and har
 1. Join a Google Meet meeting where participants have agreed to recording.
 2. Open the Meet Budy popup. Use **Refresh** if media is missing.
 3. On first use, read the recording-permission notice and click **OK**.
-4. Choose whether to include your microphone, meeting voices, presentation video, and webcams. Configure additional audio outputs or VIPs if needed.
+4. Choose whether to include your microphone, meeting voices, presentation video, and in-call chat. Use the gear icon to change the webcam option in Settings. Configure additional audio outputs or VIPs if needed.
 5. Start recording. A detected presentation appears below a strip for active speakers. Without a presentation, active speaker cards appear over the background.
 6. Pause/resume as needed, then stop recording and wait for saving to finish.
 7. Check the downloaded files before deleting any retained recording data.
@@ -26,14 +26,14 @@ After updating the source, reload the extension in `chrome://extensions` and har
 | Detected presentation | Included when **STREAMs** is enabled |
 | Available remote audio | Included by default; **VOICEs** controls recording mute |
 | Your microphone | Excluded by default; **YOUR MIC** uses the microphone track Meet is sending |
-| Participant webcams | Turn on **Webcams** before recording to include live camera tiles that Meet renders, including your own when visible. During screen sharing, the full presentation fits inside the lower three-quarters of the video, with one or more webcams and active speaker indicators in the top quarter. Without a presentation, webcams appear in a grid. |
+| Participant webcams | Enabled by default. Turn off **Webcams** in **Settings** before recording to exclude live camera tiles. During screen sharing, the full presentation fits inside the lower three-quarters of the video, with one or more webcams and active speaker indicators in the top quarter. Without a presentation, webcams appear in a grid. |
 | Active speaker names/photos | Drawn into the video above the presentation or over the background |
 
 Muting your microphone inside Meet prevents it from sending your voice. Meet Budy does not acquire a separate microphone stream. Recording mute controls do not mute what other meeting participants hear.
 
 ## In-call chat
 
-Turn on **Capture in-call chat** before starting a recording and keep the classic Meet chat panel open. With permission from the meeting participants, Meet Budy collects new messages shown in that panel during active recording. When messages are captured, the video is saved as an MKV with a selectable **In-call chat** ASS subtitle track. Chat previews appear in a purple panel near the bottom, with the sender's name and an embedded profile thumbnail when Meet provides a readable photo for that sender. Open the MKV in a player that supports ASS, such as VLC, and select the subtitle track if needed. The accompanying `_chat.html` file contains the full messages, elapsed recording timestamps, and available profile image links. Displaying photos in the HTML requires access to the original Google image URLs.
+In-call chat is off by default. Turn on **In-call chat** before starting a recording and keep the classic Meet chat panel open. With permission from the meeting participants, Meet Budy collects new messages shown in that panel during active recording. When messages are captured, the video is saved as an MKV with a selectable **In-call chat** ASS subtitle track. Chat previews appear in a purple panel near the bottom, with the sender's name and an embedded profile thumbnail when Meet provides a readable photo for that sender. Open the MKV in a player that supports ASS, such as VLC, and select the subtitle track if needed. The accompanying `_chat.html` file contains the full messages, elapsed recording timestamps, and available profile image links. Displaying photos in the HTML requires access to the original Google image URLs.
 
 Capture starts from the current chat view and skips messages from before recording, pauses, and chat history loaded when the panel reopens. Embedded continuous Google Chat and chat transcript recovery after closing or reloading the tab are outside this capture flow.
 
