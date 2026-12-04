@@ -1329,10 +1329,15 @@
   //   • [data-self-name] no longer exists in current Meet builds
   const SELF_MARKER_RE = /You're continuously framed|Backgrounds and effects|Backgrounds and visual effects|frame_person|visual_effects/;
   const PEOPLE_PANEL_SELECTOR = '[data-panel-id="1"], [data-panel-id="5"]';
-  const SPEAKING_MARKER = '[data-is-speaking="true"], [data-speaking="true"], [aria-label="Speaking" i], [aria-label="Currently speaking" i]';
+  const SPEAKING_MARKER = '[data-is-speaking="true"], [data-speaking="true"], [data-active-speaker="true"], [aria-label="Speaking" i], [aria-label="Currently speaking" i]';
+  const NAMED_SPEAKING_MARKER = '[aria-label*=" is speaking" i]';
 
-  function hasSpeakingMarker(element) {
-    return element.matches(SPEAKING_MARKER) || !!element.querySelector(SPEAKING_MARKER);
+  function hasSpeakingMarker(element, name) {
+    if (element.matches(SPEAKING_MARKER) || element.querySelector(SPEAKING_MARKER)) return true;
+    if (!name) return false;
+    const label = `${cleanLabelText(name).toLowerCase()} is speaking`;
+    const matchesLabel = node => cleanLabelText(node.getAttribute('aria-label')).toLowerCase() === label;
+    return matchesLabel(element) || [...element.querySelectorAll(NAMED_SPEAKING_MARKER)].some(matchesLabel);
   }
 
   function extractNameFromTile(tile) {
@@ -1380,10 +1385,10 @@
     const rows = [...document.querySelectorAll(PEOPLE_PANEL_SELECTOR)]
       .flatMap(panel => [...panel.querySelectorAll('[role="listitem"][aria-label]')]);
     for (const row of rows) {
-      if (speakingOnly && !hasSpeakingMarker(row)) continue;
       const idNode = row.matches('[data-participant-id]') ? row : row.querySelector('[data-participant-id]');
       const participantId = idNode?.getAttribute('data-participant-id');
       const name = row.getAttribute('aria-label').trim();
+      if (speakingOnly && !hasSpeakingMarker(row, name)) continue;
       if (participantId && name && name.length <= 100 && !/^(?:spaces|devices)\//.test(name)) {
         const isSelf = isSelfTile(row) || /\(You\)(?:\s|$)/i.test(`${name} ${row.innerText || ''}`);
         people.push({ participantId, name, avatarUrl: extractAvatarFromTile(row), isSelf });
@@ -1908,14 +1913,18 @@
       if (isSelfTile(tile)) {
         continue;
       }
-      
-      
-      // Meet paints the active-speaker highlight on the tile itself or a close
-      // wrapper — never on deep descendants. Limit getComputedStyle to the tile
-      // plus two shallow levels instead of every descendant <div>, which made this
-      // O(tiles × divs) twice a second in large meetings.
-      const explicitlySpeaking = hasSpeakingMarker(tile);
-      let speaking = explicitlySpeaking || isElementSpeaking(tile);
+
+      const participantId = tile.getAttribute('data-participant-id');
+      const name = extractNameFromTile(tile) || participantMetadata.get(participantId)?.name;
+      if (!name || name === 'Participant' || name.toLowerCase() === 'you') continue;
+      const parent = tile.parentElement;
+      // Meet can put the indicator on an outer wrapper. Use it only when it
+      // belongs to this tile, so a grid highlight can't label its children.
+      const parentId = parent?.getAttribute('data-participant-id') || parent?.getAttribute('data-requested-participant-id');
+      const hasTileWrapper = parent && parent !== document.body && (!parentId || parentId === participantId) &&
+        (parent.children.length === 1 || (parentId && parent.querySelectorAll('[data-participant-id]').length === 1));
+      const explicitlySpeaking = hasSpeakingMarker(tile, name) || (hasTileWrapper && hasSpeakingMarker(parent, name));
+      let speaking = explicitlySpeaking || isElementSpeaking(tile) || (hasTileWrapper && isElementSpeaking(parent));
       if (!speaking) {
         const children = tile.children;
         outer:
@@ -1927,26 +1936,34 @@
           }
         }
       }
-      
-      if (speaking) {
-        const info = extractNameAndAvatarFromTile(tile);
-        if (info && info.name && info.name !== 'Participant') {
-          const nameLower = info.name.toLowerCase();
-          // Skip if matched name is local user
-          if (nameLower === 'you') {
-            continue;
-          }
-          // Strictly skip if avatar exact-matches local avatar (prevents cross-correlation)
-          if (isLocalIdentity(info)) {
-            continue;
-          }
-          const speaker = rememberParticipant(info);
-          speakers.push(speaker);
-          if (explicitlySpeaking) markedSpeakers.set(speaker.participantId, speaker);
-        }
-      }
+      if (!speaking) continue;
+      const info = { participantId, name, avatarUrl: extractAvatarFromTile(tile), isSelf: false };
+      if (isLocalIdentity(info)) continue;
+      const speaker = rememberParticipant(info);
+      speakers.push(speaker);
+      if (explicitlySpeaking) markedSpeakers.set(participantId, speaker);
     }
     return speakers;
+  }
+
+  function getOnlyRemoteParticipant() {
+    // The visible grid alone can omit participants. Require Meet's total as
+    // well as distinct profiles for the local and remote participants.
+    const peopleButton = document.querySelector('button[aria-label^="Show everyone"], button[aria-label^="People ("]');
+    if (!peopleButton) return null;
+    const label = peopleButton.getAttribute('aria-label');
+    if (!/^(?:Show everyone|People) \(2\)$/.test(label) &&
+        !(label === 'Show everyone' && peopleButton.textContent.trim() === '2')) return null;
+
+    const profiles = new Map();
+    for (const info of [...readPeoplePanel(), ...getMeetTiles()]) {
+      if (info.participantId) profiles.set(info.participantId, rememberParticipant(info));
+    }
+    if (profiles.size !== 2) return null;
+    const [first, second] = profiles.values();
+    if (first.isSelf === second.isSelf) return null;
+    const remote = first.isSelf ? second : first;
+    return remote.name && !isLocalIdentity(remote) ? remote : null;
   }
 
   // ─── Drawing Utilities ────────────────────────────────────────────────────
@@ -2269,6 +2286,11 @@
           }
         } else {
           trackCorrelation.clear();
+          if (candidates.size === 0 && audibleTracks === 1 && activeTracks.length === 1 &&
+              localMicVolume <= 0.015 && !screenShareTrack) {
+            const speaker = getOnlyRemoteParticipant();
+            if (speaker) currentSpeakerHighlight = { trackId: activeTracks[0], speaker };
+          }
         }
       } catch (err) {
         console.error('[MeetRecorder] Correlation logic error:', err);
@@ -3092,12 +3114,10 @@
         }
         audioTracks.forEach((track, trackId) => addParticipant(getParticipantForTrack(trackId)));
         
-        try {
-          scanActiveSpeakersFromDOM().forEach(addParticipant);
-        } catch (_) {}
-
-        getMeetTiles().forEach(addParticipant);
-        readPeoplePanel().forEach(addParticipant);
+        // Keep the picker's observations keyed by participant ID so a later
+        // recording can use them even after Meet closes or virtualizes the roster.
+        getMeetTiles().forEach(info => addParticipant(rememberParticipant(info)));
+        readPeoplePanel().forEach(info => addParticipant(rememberParticipant(info)));
 
         if (isRecording && participantRoutingDirty) rebuildAudioGraph();
         postOut('STATUS_RESPONSE', {
