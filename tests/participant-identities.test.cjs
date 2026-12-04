@@ -889,6 +889,101 @@ test('A semantic speaking marker and explicit participant name resolve a camera-
   await stop(e);
 });
 
+test('Recording uses the profile the audio picker saw before the People panel closed', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio);
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', '5');
+  const row = tile(e, 'maya', '', {avatar: avatar('Maya')});
+  row.el.setAttribute('role', 'listitem');
+  row.el.setAttribute('aria-label', 'Maya Rao');
+  panel.appendChild(row.el);
+  document.body.appendChild(panel);
+  e.command('STATUS');
+  const { participants } = e.messages.findLast(message => message.event === 'STATUS_RESPONSE').data;
+  assert.equal(participants[0].name, 'Maya Rao');
+  assert.equal(participants[0].avatarUrl, avatar('Maya'));
+  panel.remove();
+
+  const view = tile(e, 'maya', '');
+  view.el.setAttribute('data-is-speaking', 'true');
+  await start(e);
+  e.a.audioLevels.set(audio.id, 0.2);
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+  await stop(e);
+});
+
+test('Camera-off speaker labels can come from a named speaking indicator or a tile wrapper', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio);
+  const document = e.context.document;
+  const view = tile(e, 'maya', 'Maya Rao', {avatar: avatar('Maya')});
+  const wrapper = document.createElement('div');
+  wrapper.appendChild(view.el);
+  document.body.appendChild(wrapper);
+  const marker = document.createElement('span');
+  marker.setAttribute('aria-label', 'Maya Rao is speaking');
+  view.el.appendChild(marker);
+  await start(e);
+  e.a.audioLevels.set(audio.id, 0.2);
+  render(e);
+  assert.equal(card(e, audio)?.name, 'Maya Rao');
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+
+  marker.setAttribute('aria-label', 'Maya Rao is not speaking');
+  wrapper.style = {outlineStyle: 'solid', outlineWidth: '2px', outlineColor: 'rgb(26, 115, 232)'};
+  e.advanceTime(201);
+  render(e);
+  assert.equal(card(e, audio)?.name, 'Maya Rao');
+
+  const other = tile(e, 'ben', 'Ben Cole');
+  wrapper.appendChild(other.el);
+  e.advanceTime(201);
+  render(e);
+  assert.equal(card(e, audio)?.name, 'Speaker');
+  await stop(e);
+});
+
+test('A verified two-person roster labels unbound audio in video until another participant joins', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio);
+  tile(e, 'self', 'Jo', {self: true});
+  tile(e, 'maya', 'Maya Rao', {avatar: avatar('Maya')});
+  const peopleButton = e.context.document.createElement('button');
+  peopleButton.setAttribute('aria-label', 'Show everyone (2)');
+  e.context.document.body.appendChild(peopleButton);
+  await start(e);
+  e.a.audioLevels.set(audio.id, 0.2);
+  render(e);
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+
+  peopleButton.setAttribute('aria-label', 'Show everyone (3)');
+  e.advanceTime(201);
+  e.canvasCalls.length = 0;
+  render(e);
+  assert.equal(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'), false);
+  assert.equal(card(e, audio)?.name, 'Speaker');
+
+  // A new tile can appear before Meet updates the count on its People button.
+  peopleButton.setAttribute('aria-label', 'Show everyone (2)');
+  tile(e, 'ben', 'Ben Cole');
+  e.advanceTime(201);
+  render(e);
+  assert.equal(card(e, audio)?.name, 'Speaker');
+  await stop(e);
+});
+
 test('A short speech turn with a light-blue highlight draws the name and photo in the next frame', async () => {
   const e = setup({loadedAvatars: true});
   const pc = new e.window.RTCPeerConnection();

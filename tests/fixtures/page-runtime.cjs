@@ -56,9 +56,10 @@ function setup(opts = {}) {
       return selector.split(',').some(part => {
         const tag = part.trim().match(/^[a-z]+/i)?.[0];
         if (tag && tag.toUpperCase() !== this.tagName) return false;
-        const attrs = [...part.matchAll(/\[([\w-]+)(?:(\^=|\*=|=)"([^"]*)")?\]/g)];
-        return !!(tag || attrs.length) && attrs.every(([,key,op,value]) => {
-          const actual = this.getAttribute(key);
+        const attrs = [...part.matchAll(/\[([\w-]+)(?:(\^=|\*=|=)"([^"]*)"( i)?)?\]/g)];
+        return !!(tag || attrs.length) && attrs.every(([,key,op,value,ignoreCase]) => {
+          let actual = this.getAttribute(key);
+          if (ignoreCase) { actual = actual?.toLowerCase() ?? null; value = value.toLowerCase(); }
           return actual !== null && (!op || (op === '=' ? actual === value : op === '^=' ? actual.startsWith(value) : actual.includes(value)));
         });
       });
