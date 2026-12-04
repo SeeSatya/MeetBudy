@@ -1,6 +1,6 @@
 # Meet Budy — Google Meet Recorder
 
-Record Google Meet presentations and available meeting audio locally with an unpacked Chrome Manifest V3 extension. No build step or recording server is required. Your microphone is excluded by default and can be enabled with **YOUR MIC**.
+Record Google Meet presentations, webcams, and available meeting audio locally with an unpacked Chrome Manifest V3 extension. No build step or recording server is required. Your microphone is excluded by default and can be enabled with **YOUR MIC**.
 
 ## Installation
 
@@ -16,8 +16,8 @@ After updating the source, reload the extension in `chrome://extensions` and har
 1. Join a Google Meet meeting where participants have agreed to recording.
 2. Open the Meet Budy popup. Use **Refresh** if media is missing.
 3. On first use, read the recording-permission notice and click **OK**.
-4. Choose whether to include your microphone, meeting voices, and presentation video. Configure additional audio outputs or VIPs if needed.
-5. Start recording. A presentation appears when detected; otherwise the recording uses the background with active speaker cards.
+4. Choose whether to include your microphone, meeting voices, presentation video, and in-call chat. Use the gear icon to change the webcam option in Settings. Configure additional audio outputs or VIPs if needed.
+5. Start recording. A detected presentation appears below a strip for active speakers. Without a presentation, active speaker cards appear over the background.
 6. Pause/resume as needed, then stop recording and wait for saving to finish.
 7. Check the downloaded files before deleting any retained recording data.
 
@@ -26,16 +26,24 @@ After updating the source, reload the extension in `chrome://extensions` and har
 | Detected presentation | Included when **STREAMs** is enabled |
 | Available remote audio | Included by default; **VOICEs** controls recording mute |
 | Your microphone | Excluded by default; **YOUR MIC** uses the microphone track Meet is sending |
-| Your webcam | Excluded from presentation capture when identifiable as a local camera preview |
-| Active speaker names/photos | Shown over the background, while no presentation is being drawn |
+| Participant webcams | Enabled by default. Turn off **Webcams** in **Settings** before recording to exclude live camera tiles. During screen sharing, the full presentation fits inside the lower three-quarters of the video, with one or more webcams and active speaker indicators in the top quarter. Without a presentation, webcams appear in a grid. |
+| Active speaker names/photos | Drawn into the video above the presentation or over the background |
 
 Muting your microphone inside Meet prevents it from sending your voice. Meet Budy does not acquire a separate microphone stream. Recording mute controls do not mute what other meeting participants hear.
+
+## In-call chat
+
+In-call chat is off by default. Turn on **In-call chat** before starting a recording and keep the classic Meet chat panel open. With permission from the meeting participants, Meet Budy collects new messages shown in that panel during active recording. When messages are captured, the video is saved as an MKV with a selectable **In-call chat** ASS subtitle track. Chat previews appear in a purple panel near the bottom, with the sender's name and an embedded profile thumbnail when Meet provides a readable photo for that sender. Open the MKV in a player that supports ASS, such as VLC, and select the subtitle track if needed. The accompanying `_chat.html` file contains the full messages, elapsed recording timestamps, and available profile image links. Displaying photos in the HTML requires access to the original Google image URLs.
+
+Capture starts from the current chat view and skips messages from before recording, pauses, and chat history loaded when the panel reopens. Embedded continuous Google Chat and chat transcript recovery after closing or reloading the tab are outside this capture flow.
 
 ## Participant names and photos
 
 At recording startup, Meet Budy scans available participant metadata and begins loading profile photos before capture. During recording it refreshes identities independently of speech, including while presenting or paused. New tiles, later names/photos, and changes to existing media bindings update the cache. Stopping releases the session's refresh work and cached speaker state.
 
 Direct media-to-tile associations take priority. Camera-off speakers without a direct association require repeated, unambiguous audio/active-speaker evidence. The recorder uses a name/initial or generic speaker fallback while identity or image data is unavailable.
+
+If a name or photo is missing, opening Meet's **People** panel during the recording gives Meet Budy another source of participant profiles. It matches People entries to video tiles by participant ID and also uses the profiles for chat captions when it can identify the sender.
 
 Failed photo requests retry after a short delay; stalled requests are replaced so they can recover during the same recording. Proven identities remain attached to live incoming tracks across Stop/Start, while image requests and speaker history are released between sessions.
 

@@ -32,6 +32,7 @@
   let chunkCount         = 0;
   let totalBytes         = 0;
   let recordingStartTime = null;   // epoch ms — stored so popup can restore timer
+  let recordingPausedAt = null;
 
   // ─── Track last mimeType for assembly ─────────────────────────────────────
   let lastMimeType = 'video/webm';
@@ -41,6 +42,8 @@
   let combineInProgress = false;
   let activeCombine = null;
   let startRequested = null;
+  let chatRequestedFor = null;
+  let activeChat = null;
   let startDispatched = false;
   let ownTabId = null;
   const bridgeInstanceId = 'bridge_' + Date.now() + '_' + Math.random().toString(36).slice(2);
@@ -101,7 +104,7 @@
     );
   }
 
-  function saveChunkOnce(d, buffer) {
+  function saveChunkOnce(d, buffer, recordingId) {
     return new Promise((resolve, reject) => {
       let tx;
       try {
@@ -112,7 +115,7 @@
         return;
       }
       const store = tx.objectStore(STORE_NAME);
-      const addReq = store.add({ recordingId: currentRecordingId, data: buffer });
+      const addReq = store.add({ recordingId, data: buffer });
       addReq.onerror = () => reject(addReq.error);
       tx.oncomplete  = resolve;
       tx.onerror     = () => reject(tx.error);
@@ -120,20 +123,20 @@
     });
   }
 
-  async function saveChunk(buffer) {
+  async function saveChunk(buffer, recordingId = currentRecordingId) {
     if (!buffer || buffer.byteLength === 0) {
       console.warn('[MeetRecorder] Skipping zero-byte chunk');
       return;
     }
     let d = await openDB();
     try {
-      return await saveChunkOnce(d, buffer);
+      return await saveChunkOnce(d, buffer, recordingId);
     } catch (err) {
       if (isConnectionClosing(err)) {
         // Stale connection (extension reloaded / versionchange) — reopen once.
         console.warn('[MeetRecorder] DB connection was closing, reopening…');
         d = await openDB(true);
-        return await saveChunkOnce(d, buffer);
+        return await saveChunkOnce(d, buffer, recordingId);
       }
       console.error('[MeetRecorder] Chunk save failed:', err);
       throw err;
@@ -230,6 +233,7 @@
         const abandoned = startRequested;
         pendingPageCommands = [];
         startRequested = null;
+        chatRequestedFor = null;
         if (abandoned) cleanupJob(abandoned).catch(() => {});
         toPopup('STATUS', { state: 'error', message: 'Recorder injection failed. Reload the Meet tab or retry Rescan.' });
         return;
@@ -301,6 +305,7 @@
         isRecording,
         isPaused,
         startTime:   isRecording ? recordingStartTime : null,
+        pausedAt:    isPaused ? recordingPausedAt : null,
         recordingId,
         contextId: bridgeInstanceId,
       },
@@ -327,8 +332,299 @@
     } finally { if (!scheduled) dispose(); }
   }
 
+  // Meet renders classic chat messages in the same document as its composer.
+  // Keep this in the isolated world so message content never enters page events or logs.
+  const CHAT_COMPOSER = '#chatTextInput, textarea[aria-label*="message" i], textarea[placeholder*="message" i], [contenteditable="true"][aria-label*="message" i], textarea[jsname]';
+  const CHAT_ROW = '[data-message-id]';
+  const PEOPLE_PANEL_SELECTOR = '[data-panel-id="1"], [data-panel-id="5"]';
+  const CHAT_LIMIT = 10_000;
+  const CHAT_SUFFIX = '__chat';
+  const CHAT_AUTHOR = '[data-sender-name], [data-author-name], [data-message-author], [data-display-name], .poVWob, .YTbUzc';
+  const CHAT_GROUP_HEADER = CHAT_AUTHOR.split(', ').flatMap(selector =>
+    [':scope > ' + selector + ':not(' + CHAT_ROW + ')',
+      ':scope > :not(:has(' + CHAT_ROW + ')):not(' + CHAT_ROW + ') > ' + selector]
+  ).join(', ');
+  const PROFILE_IMAGE = 'img[src*="googleusercontent.com"], img[src*="ggpht.com"]';
+
+  function profileName(node) {
+    if (!node) return '';
+    for (const attr of ['data-sender-name', 'data-author-name', 'data-display-name', 'data-message-author', 'data-participant-name', 'data-self-name']) {
+      const value = node.getAttribute(attr)?.trim();
+      if (value) return value;
+    }
+    return node.textContent?.trim() || '';
+  }
+
+  function profilePhoto(node) {
+    const img = node?.querySelector(PROFILE_IMAGE);
+    if (!img) return null;
+    try {
+      const url = new URL(img.currentSrc || img.src);
+      if (url.protocol === 'https:' && /(?:^|\.)(?:googleusercontent\.com|ggpht\.com)$/.test(url.hostname)
+          && !url.username && !url.password && !url.port) return url.href;
+    } catch (_) {}
+    return null;
+  }
+
+  const CHAT_CONTROLS = 'button, [role="button"], [role="menu"], [role="menuitem"], [role="tooltip"]';
+  const OWN_CHAT = '[data-is-own-message="true"], [data-is-self="true"], [data-is-outgoing="true"], [data-sender-is-self="true"]';
+
+  function chatText(row) {
+    const content = row.matches('[data-message-text], .oIy2qc') ? row :
+      row.querySelector('[data-message-text]') || row.querySelector('.oIy2qc');
+    const body = content || row;
+    const excluded = content && content !== row ? CHAT_CONTROLS :
+      CHAT_CONTROLS + ', ' + CHAT_AUTHOR + ', time, [data-message-timestamp], .MuzmKe, .MMfG3b, .Sd72u';
+    if (!body.querySelector(excluded)) return body.innerText?.trim();
+    const copy = body.cloneNode(true);
+    copy.querySelectorAll(excluded).forEach(node => node.remove());
+    // A detached clone has no layout for innerText, so preserve explicit breaks.
+    copy.querySelectorAll('br').forEach(node => node.replaceWith('\n'));
+    copy.querySelectorAll('div, p, li').forEach(node => node.append('\n'));
+    return copy.textContent.trim();
+  }
+
+  function chatProfile(row, panel) {
+    let id = '', sender = '', avatarUrl = null, self = false;
+    // Grouped layouts can have one author header for several message rows.
+    for (let node = row; node && node !== panel; node = node.parentElement) {
+      self ||= node.matches(OWN_CHAT);
+      id ||= node.getAttribute('data-sender-id') || node.getAttribute('data-author-id');
+      // Classic Meet wraps the name and time in a header beside the message list.
+      // Only use nearby headers outside other message rows or sender groups.
+      const classicGroup = node.matches('.Ss4fHf');
+      const header = node === row || classicGroup ? node.querySelector(CHAT_AUTHOR) :
+        node.querySelector(CHAT_GROUP_HEADER);
+      sender ||= profileName(node.matches(CHAT_AUTHOR) ? node : header);
+      avatarUrl ||= profilePhoto(header?.parentElement) || profilePhoto(row);
+      if (classicGroup) avatarUrl ||= profilePhoto(node);
+      if (sender || classicGroup) break;
+    }
+    return { id, sender, avatarUrl, self: self || /^you$/i.test(sender) };
+  }
+
+  function readChatPeoplePanel(chat) {
+    const rows = [...document.querySelectorAll(PEOPLE_PANEL_SELECTOR)]
+      .flatMap(panel => [...panel.querySelectorAll('[role="listitem"][aria-label]')]);
+    for (const row of rows) {
+      const idNode = row.matches('[data-participant-id]') ? row : row.querySelector('[data-participant-id]');
+      const id = idNode?.getAttribute('data-participant-id');
+      const sender = row.getAttribute('aria-label').trim();
+      if (!id || !sender || sender.length > 100 || /^(?:spaces|devices)\//.test(sender)) continue;
+      const previous = chat.people.get(id);
+      const avatarUrl = profilePhoto(row) || (previous?.sender === sender ? previous.avatarUrl : null);
+      chat.people.delete(id);
+      chat.people.set(id, { id, sender, avatarUrl });
+      if (chat.people.size > 200) chat.people.delete(chat.people.keys().next().value);
+    }
+  }
+
+  function resolveChatProfiles(chat, messages) {
+    if (!messages.length) return;
+    const profiles = [...chat.people.values()];
+    for (const tile of document.querySelectorAll('[data-participant-id]')) {
+      const id = tile.getAttribute('data-participant-id');
+      if (!id || tile.closest?.(PEOPLE_PANEL_SELECTOR) || tile.querySelector('[data-participant-id]')) continue;
+      const label = tile.querySelector('[aria-label^="More options for"]')?.getAttribute('aria-label');
+      const sender = tile.getAttribute('data-participant-name')?.trim() || tile.getAttribute('data-display-name')?.trim() ||
+        profileName(tile.querySelector('[data-participant-name], [data-display-name], [data-self-name]'))
+        || label?.replace(/^More options for\s+|\s+Other$/gi, '').trim();
+      if (sender) profiles.push({ id, sender, avatarUrl: profilePhoto(tile) });
+    }
+    const account = document.querySelector('[aria-label*="Google Account"]');
+    const accountName = account?.getAttribute('aria-label')?.match(/Google Account:\s*([^(\n]+)/i)?.[1].trim();
+    for (const message of messages) {
+      const matches = profiles.filter(profile => message.id ? profile.id === message.id : profile.sender === message.sender);
+      if (matches.length && matches.every(profile => profile.id === matches[0].id &&
+          profile.sender === matches[0].sender) && (!message.sender || message.sender === matches[0].sender)) {
+        message.sender ||= matches[0].sender;
+        message.avatarUrl ||= matches.find(profile => profile.avatarUrl)?.avatarUrl;
+      }
+      if (message.self) {
+        if (!message.sender || /^you$/i.test(message.sender)) message.sender = accountName || 'You';
+        message.avatarUrl ||= profilePhoto(account);
+      }
+    }
+  }
+
+  function preloadChatAvatar(chat, url) {
+    if (!url || chat.avatars.has(url) || chat.avatars.size >= 200 || typeof Image === 'undefined') return;
+    const image = new Image();
+    image.crossOrigin = 'anonymous';
+    image.referrerPolicy = 'no-referrer';
+    chat.avatars.set(url, null);
+    let finish;
+    chat.avatarLoads.set(url, new Promise(resolve => { finish = resolve; }));
+    const settled = () => {
+      chat.avatarLoads.delete(url);
+      image.onload = image.onerror = null;
+      finish();
+    };
+    image.onerror = settled;
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        const size = 20;
+        canvas.width = canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const side = Math.min(image.naturalWidth, image.naturalHeight);
+        ctx.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2,
+          side, side, 0, 0, size, size);
+        const rgba = ctx.getImageData(0, 0, size, size).data;
+        let pixels = '';
+        for (let i = 0; i < rgba.length; i += 4) {
+          // Four shades per channel keep the ASS drawing compact.
+          pixels += String.fromCharCode(32 + ((rgba[i] >> 6) << 4) + ((rgba[i + 1] >> 6) << 2) + (rgba[i + 2] >> 6));
+        }
+        chat.avatars.set(url, pixels);
+      } catch (_) {
+        // A blocked or unreadable image leaves the sender name available.
+      } finally {
+        settled();
+      }
+    };
+    image.src = url;
+  }
+
+  async function includeChatAvatars(chat, messages) {
+    const urls = new Set(messages.map(message => message.avatarUrl).filter(Boolean));
+    for (const url of urls) preloadChatAvatar(chat, url);
+    const loads = [...urls].map(url => chat.avatarLoads.get(url)).filter(Boolean);
+    if (loads.length) {
+      let timer;
+      await Promise.race([Promise.all(loads), new Promise(resolve => { timer = setTimeout(resolve, 750); })]);
+      clearTimeout(timer);
+    }
+    for (const message of messages) message.avatarPixels = chat.avatars.get(message.avatarUrl);
+  }
+
+  function scanChat(chat, now = Date.now()) {
+    if (chat.limited || chat.stopped) return;
+    readChatPeoplePanel(chat);
+    const composers = Array.from(document.querySelectorAll(CHAT_COMPOSER)).filter(node => node.getClientRects().length);
+    let composer = composers.includes(chat.composer) ? chat.composer :
+      composers.find(node => node.id === 'chatTextInput') || composers[0];
+    let panel = null;
+    let nearestDistance = Infinity;
+    // The real chat composer and its rows should share a nearer container than
+    // other message fields elsewhere in the meeting.
+    for (const candidate of composers) {
+      let distance = 0;
+      for (let parent = candidate.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        if (++distance > nearestDistance) break;
+        if (!parent.querySelector(CHAT_ROW)) continue;
+        if (distance < nearestDistance || candidate === chat.composer) {
+          composer = candidate;
+          panel = parent;
+          nearestDistance = distance;
+        }
+        break;
+      }
+    }
+    const collect = composer && composer === chat.composer && chat.pausedAt === null;
+    chat.composer = composer;
+    if (!panel) return;
+    const firstNew = chat.messages.length;
+    const unresolved = [];
+    for (const row of panel.querySelectorAll(CHAT_ROW)) {
+      const id = row.getAttribute('data-message-id');
+      if (!id || row.closest('[data-pending="true"]') || row.parentElement?.closest(CHAT_ROW)) continue;
+      if (chat.seen.has(id)) {
+        const message = chat.byRow.get(id);
+        if (message && (!message.sender || !message.avatarUrl)) {
+          const profile = chatProfile(row, panel);
+          message.id ||= profile.id;
+          message.self ||= profile.self;
+          message.sender ||= profile.sender.slice(0, 256);
+          message.avatarUrl ||= profile.avatarUrl;
+          if (!message.sender || !message.avatarUrl) unresolved.push(message);
+          preloadChatAvatar(chat, message.avatarUrl);
+        }
+        continue;
+      }
+      const text = chatText(row);
+      if (!text) continue;
+      if (chat.seen.size >= CHAT_LIMIT || (collect && chat.characters + text.length > 2_000_000)) {
+        chat.limited = true;
+        clearTimeout(chat.timer);
+        return;
+      }
+      chat.seen.add(id);
+      if (!collect) continue;
+      const profile = chatProfile(row, panel);
+      chat.messages.push({
+        elapsed: Math.max(0, now - chat.startedAt - chat.pausedMs),
+        observedAt: now,
+        id: profile.id,
+        self: profile.self,
+        sender: profile.sender.slice(0, 256),
+        avatarUrl: profile.avatarUrl,
+        text,
+      });
+      chat.byRow.set(id, chat.messages.at(-1));
+      chat.characters += text.length;
+    }
+    const profiles = [...unresolved, ...chat.messages.slice(firstNew)];
+    resolveChatProfiles(chat, profiles);
+    for (const message of profiles) preloadChatAvatar(chat, message.avatarUrl);
+  }
+
+  function startChat(recordingId, startedAt) {
+    const chat = { recordingId, startedAt, pausedAt: null, pausedMs: 0, seen: new Set(), byRow: new Map(),
+      avatars: new Map(), avatarLoads: new Map(), people: new Map(), messages: [], characters: 0 };
+    activeChat = chat;
+    const tick = () => {
+      scanChat(chat);
+      if (!chat.limited && !chat.stopped) chat.timer = setTimeout(tick, 500);
+    };
+    tick();
+  }
+
+  function stopChat(chat) {
+    chat.stopped = true;
+    clearTimeout(chat.timer);
+    chat.composer = null;
+    chat.seen.clear();
+  }
+
+  function recordingTimestamp(time) {
+    return new Date(time || Date.now()).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  }
+
+  function downloadChat(messages, limited, filename) {
+    if (!messages.length && !limited) return 0;
+    const escape = value => value.replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
+    const timestamp = elapsed => {
+      const seconds = Math.floor(elapsed / 1000);
+      return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(part => String(part).padStart(2, '0')).join(':');
+    };
+    const rows = messages.map(({ elapsed, sender, text, avatarUrl }) =>
+      `<li><header>${avatarUrl ? '<img alt="" referrerpolicy="no-referrer" src="' + escape(avatarUrl) + '">' : ''}<strong>${escape(sender)}</strong><time>${timestamp(elapsed)}</time></header><p>${escape(text)}</p></li>`).join('\n');
+    const html = `<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src https://*.googleusercontent.com https://*.ggpht.com">
+<title>In-call chat · Meet Budy</title>
+<style>
+:root{color-scheme:dark;background:#171921;color:#f5f3fa;font:16px/1.55 system-ui,sans-serif}
+body{max-width:42rem;margin:2rem auto;padding:0 1.25rem}
+h1{margin-bottom:.25rem} body>p,time{color:#bbb6ca} time{font-variant-numeric:tabular-nums}
+ol{padding:0;border:1px solid #444052;border-radius:.75rem;overflow:hidden;list-style:none}
+li{background:#21212b;padding:1rem 1.25rem} li+li{border-top:1px solid #444052}
+header{display:flex;align-items:center;gap:.65rem;color:#ddcbff}header time{margin-left:auto}
+header img{width:32px;height:32px;border-radius:50%;object-fit:cover}
+strong,p{overflow-wrap:anywhere} li p{white-space:pre-wrap;margin:.35rem 0 0}
+</style>
+<h1>In-call chat</h1>
+<p>${messages.length} ${messages.length === 1 ? 'message' : 'messages'} · Timestamps show elapsed recording time.</p>
+${limited ? '<p>Capture stopped at the transcript size limit.</p>' : ''}
+<ol>${rows}</ol></html>`;
+    downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), filename);
+    return messages.length;
+  }
+
   async function assembleAndDownload(recordingId, mimeType, opts = {}) {
-    const { fileLabel = '', fixDuration = true, silentEmpty = false, keepChunks = false, startTime = recordingStartTime, signal } = opts;
+    const { fileLabel = '', fixDuration = true, silentEmpty = false, keepChunks = false, startTime = recordingStartTime, signal, chatMessages } = opts;
     const status = payload => toPopup('STATUS', { ...payload, scope: 'job', recordingId });
     status({ state: 'assembling', message: `Assembling ${fileLabel || 'recording'}…` });
 
@@ -354,26 +650,33 @@
     let finalBlob = new Blob(buffers, { type: mimeType || 'video/webm' });
     let ext = mimeType?.includes('matroska') || mimeType?.includes('mkv') || mimeType?.includes('h264') ? 'mkv' : 'webm';
     let metadataWarning = null;
+    let hasSubtitles = false;
     if (fixDuration) {
       status({ state: 'assembling', message: 'Finalizing recording duration and seek index…' });
       try {
         if (!window.MeetBudyMetadata?.finalize) throw new Error('Recording metadata helper is unavailable');
-        const repaired = await window.MeetBudyMetadata.finalize(finalBlob, { signal });
+        const repaired = await window.MeetBudyMetadata.finalize(finalBlob, { signal, chatMessages });
         finalBlob = repaired.blob;
         ext = repaired.extension;
+        hasSubtitles = repaired.hasSubtitles;
       } catch (error) {
         if (signal?.aborted) throw error;
         metadataWarning = error.message;
         status({ state: 'metadata_warning', message: 'Metadata repair failed; saving original bytes and retaining recovery data: ' + error.message });
       }
     }
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const ts = recordingTimestamp(startTime);
     const safeLabel = fileLabel ? `_${fileLabel.replace(/[^a-z0-9-_]+/gi, '-')}` : '';
     const filename  = `meet-recording-${ts}${safeLabel}.${ext}`;
 
     if (signal?.aborted) throw new Error('Saved recording operation cancelled');
     downloadBlob(finalBlob, filename);
 
+    if (chatMessages?.length) {
+      toPopup('LOG', hasSubtitles
+        ? { text: 'In-call chat embedded as an ASS subtitle track.' }
+        : { level: 'warn', text: 'No chat subtitles could be embedded. Check the HTML transcript.' });
+    }
     if (!keepChunks && !metadataWarning) await clearChunks(recordingId);
 
     status({
@@ -426,7 +729,7 @@
     if (operation && job.executionToken !== operation.token) throw new Error('Recording execution owner changed');
     job = await updateJob(job, { state: 'cleanup', nextPromptAt: 0 }, operation);
     // The tombstone remains until every deletion commits, including on reload.
-    const related = (await recordingIdsInDB()).filter(id => id.startsWith(job.recordingId + '__t'));
+    const related = (await recordingIdsInDB()).filter(id => id.startsWith(job.recordingId + '__t') || id === job.recordingId + CHAT_SUFFIX);
     for (const id of new Set([job.recordingId, ...(job.secondaries || []).map(sec => sec.recordingId), ...related])) await clearChunks(id);
     await jobStore('remove', { jobId: job.id, revision: job.revision });
     await loadPendingCombine();
@@ -454,8 +757,9 @@
         executionToken: operation.token, documentId: bridgeInstanceId })).job;
       operation.acquired = true;
       if (operation.controller.signal.aborted) throw new Error('Combine cancelled');
+      const [chatMessages] = await waitForOperation(loadAllChunks(job.recordingId + CHAT_SUFFIX), operation);
       if (job.needsRawSave) {
-        const raw = await waitForOperation(assembleAndDownload(job.recordingId, job.mimeType, { fileLabel: 'recovered', keepChunks: true, startTime: job.startTime || null, signal: operation.controller.signal }), operation);
+        const raw = await waitForOperation(assembleAndDownload(job.recordingId, job.mimeType, { fileLabel: 'recovered', keepChunks: true, startTime: job.startTime || null, signal: operation.controller.signal, chatMessages }), operation);
         if (!raw) throw new Error('Saved recording has no main data; discard it to clear remaining tracks');
         if (raw.metadataWarning) throw new Error('Original output saved; metadata repair failed. Recovery data is retained.');
         for (const sec of job.secondaries || []) {
@@ -478,8 +782,14 @@
         if (!blob?.size) throw new Error('Saved audio track is empty; raw data remains available');
         secondaries.push(blob);
       }
-      const mainExt = /matroska|mkv/.test(job.mimeType || '') ? 'mkv' : 'webm';
-      const muxBlob = await waitForOperation(operation.mux.muxToMkv(mainBlob, secondaries, mainExt, { signal: operation.controller.signal }), operation);
+      let mainExt = /matroska|mkv/.test(job.mimeType || '') ? 'mkv' : 'webm';
+      let mainInput = mainBlob;
+      if (chatMessages?.length) {
+        const finalized = await waitForOperation(window.MeetBudyMetadata.finalize(mainBlob, { signal: operation.controller.signal, chatMessages }), operation);
+        mainInput = finalized.blob;
+        mainExt = finalized.extension;
+      }
+      const muxBlob = await waitForOperation(operation.mux.muxToMkv(mainInput, secondaries, mainExt, { signal: operation.controller.signal }), operation);
       if (operation.controller.signal.aborted) throw new Error('Combine cancelled');
       const current = await getPendingJob(job);
       if (current.state !== 'combining' || current.executionToken !== operation.token) throw new Error('Combine cancelled');
@@ -549,6 +859,7 @@
       const known = new Set(jobs.filter(job => job.origin === location.origin).map(job => job.recordingId));
       const groups = new Map();
       for (const id of ids) {
+        if (id.endsWith(CHAT_SUFFIX)) continue;
         const match = /^(.*)__t(.+)$/.exec(id);
         const mainId = match ? match[1] : id;
         if (known.has(mainId)) continue;
@@ -650,6 +961,11 @@
           savePendingCombine({ recordingId: currentRecordingId, mimeType: data?.mimeType || 'video/webm', state: 'recording', secondaries: [], createdAt: Date.now(), startTime: data?.startTime || Date.now() }).catch(error => toPopup('STATUS', { scope: 'job', recordingId: contextRecordingId, state: 'error', message: 'Recording recovery catalog failed: ' + error.message }));
           lastMimeType       = data?.mimeType || 'video/webm';
           recordingStartTime = data?.startTime || Date.now();
+          recordingPausedAt = null;
+          if (chatRequestedFor && chatRequestedFor === currentRecordingId) {
+            chatRequestedFor = null;
+            startChat(currentRecordingId, recordingStartTime);
+          }
           broadcastRecordingState(true, false);
           toPopup('STATUS', {
             state:     'recording',
@@ -664,6 +980,11 @@
           break;
 
         case 'RECORDING_PAUSED':
+          recordingPausedAt = Date.now();
+          if (activeChat?.recordingId === contextRecordingId && activeChat.pausedAt === null) {
+            scanChat(activeChat);
+            activeChat.pausedAt = Date.now();
+          }
           broadcastRecordingState(true, true);
           toPopup('STATUS', {
             state: 'paused',
@@ -671,10 +992,18 @@
             recordingId: contextRecordingId,
             message: 'Recording paused',
             startTime: recordingStartTime,
+            pausedAt: recordingPausedAt,
           });
           break;
 
         case 'RECORDING_RESUMED':
+          recordingPausedAt = null;
+          if (activeChat?.recordingId === contextRecordingId && activeChat.pausedAt !== null) {
+            const now = Date.now();
+            scanChat(activeChat, now);
+            activeChat.pausedMs += now - activeChat.pausedAt;
+            activeChat.pausedAt = null;
+          }
           broadcastRecordingState(true, false);
           toPopup('STATUS', {
             state: 'recording',
@@ -692,6 +1021,27 @@
           const stoppedAt = data?.stoppedAt || Date.now();
           const secondaries = Array.isArray(data?.secondaries) ? data.secondaries : [];
           if (!rid) break;
+          let chatMessages, finishedChat;
+          if (activeChat?.recordingId === rid) {
+            const chat = activeChat;
+            finishedChat = chat;
+            activeChat = null;
+            stopChat(chat);
+            try {
+              const filename = `meet-recording-${recordingTimestamp(started)}_chat.html`;
+              const messages = chat.messages.filter(message => message.observedAt <= stoppedAt);
+              readChatPeoplePanel(chat);
+              resolveChatProfiles(chat, messages.filter(message => !message.sender || !message.avatarUrl));
+              chatMessages = messages.map(({ elapsed, sender, text, avatarUrl }) =>
+                ({ elapsed, sender: sender || 'Unknown sender', text, avatarUrl }));
+              const count = downloadChat(chatMessages, chat.limited, filename);
+              toPopup('LOG', count || chat.limited
+                ? { text: `Chat transcript download started (${count} ${count === 1 ? 'message' : 'messages'}): ${filename}` }
+                : { level: 'warn', text: 'No chat messages captured. Keep the Meet chat panel open while recording.' });
+            } catch (error) {
+              toPopup('STATUS', { scope: 'job', recordingId: rid, state: 'error', message: 'Chat transcript download failed: ' + error.message });
+            }
+          }
           // Retire only this session's bridge state before asynchronous assembly.
           broadcastRecordingState(false, false, rid);
           if (currentRecordingId === rid) {
@@ -701,6 +1051,12 @@
           toPopup('STATUS', { scope: 'recording', state: 'stopped', recordingId: rid, message: 'Recording stopped; saving output…' });
           savingOutputs.add(rid);
           try {
+            if (chatMessages?.length) {
+              await includeChatAvatars(finishedChat, chatMessages);
+              await saveChunk(chatMessages, rid + CHAT_SUFFIX).catch(error => {
+                toPopup('LOG', { level: 'warn', text: 'Could not retain chat for recovery or audio combining: ' + error.message });
+              });
+            }
             let job = await savePendingCombine({ recordingId: rid, mimeType: mime, secondaries, state: 'preparing', createdAt: Date.now(), startTime: started, stoppedAt });
             job = await updateJob(job, { mimeType: mime, secondaries, state: 'preparing', startTime: started, stoppedAt, incomplete: !!data?.incomplete, needsRawSave: true });
             if (data?.writeFailed) {
@@ -708,7 +1064,7 @@
               toPopup('STATUS', { scope: 'job', recordingId: rid, state: 'error', message: 'Recording storage failed. Saved chunks are retained for recovery; output may be incomplete.' });
               break;
             }
-            const main = await assembleAndDownload(rid, mime, { fileLabel: 'full', keepChunks: true, startTime: started });
+            const main = await assembleAndDownload(rid, mime, { fileLabel: 'full', keepChunks: true, startTime: started, chatMessages });
             let complete = !!main && !main.metadataWarning && !data?.incomplete;
             for (const sec of secondaries) {
               const result = await assembleAndDownload(sec.recordingId, sec.mimeType, { fileLabel: 'track-' + sec.trackId + '-' + (sec.name || 'track'), silentEmpty: true, keepChunks: true });
@@ -737,6 +1093,9 @@
           const abandoned = startRequested;
           broadcastRecordingState(false, false);
           startRequested = null;
+          chatRequestedFor = null;
+          if (activeChat) stopChat(activeChat);
+          activeChat = null;
           currentRecordingId = null;
           chunkCount         = 0;
           totalBytes         = 0;
@@ -749,7 +1108,11 @@
 
         case 'STATUS_RESPONSE':
           if (!data?.isRecording && !currentRecordingId && !startRequested) recoverStoredRecordings();
-          toPopup('STATUS_RESPONSE', data);
+          toPopup('STATUS_RESPONSE', {
+            ...data,
+            startTime: data?.isRecording ? recordingStartTime : null,
+            pausedAt: data?.isPaused ? recordingPausedAt : null,
+          });
           break;
 
         case 'ERROR':
@@ -785,11 +1148,16 @@
         if (currentRecordingId || startRequested || recoveryScan) { sendResponse({ ok: false, error: 'Recorder is busy' }); break; }
         const id = 'rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
         startRequested = id;
+        chatRequestedFor = message.captureChat === true ? id : null;
         startDispatched = false;
         savePendingCombine({ recordingId: id, mimeType: 'video/webm', secondaries: [], state: 'preparing', createdAt: Date.now(), nextPromptAt: 0 })
           .then(() => {
             if (startRequested !== id) { cleanupJob(id).catch(() => {}); throw new Error('Recording start cancelled'); }
-            const accepted = sendCmd('START', { recordingId: id, bgUrl: chrome.runtime.getURL('background_image.png') });
+            const accepted = sendCmd('START', {
+              recordingId: id,
+              bgUrl: chrome.runtime.getURL('background_image.png'),
+              captureWebcams: message.captureWebcams === true,
+            });
             if (!accepted) { startRequested = null; cleanupJob(id).catch(() => {}); throw new Error('Recorder is not ready'); }
             startDispatched = true;
             sendResponse({ ok: true });
@@ -798,6 +1166,10 @@
       }
 
       case 'STOP_RECORDING':
+        if (activeChat) {
+          scanChat(activeChat);
+          stopChat(activeChat);
+        }
         if (startRequested && !startDispatched) startRequested = null;
         sendCmd('STOP');
         sendResponse({ ok: true });

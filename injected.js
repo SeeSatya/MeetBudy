@@ -91,7 +91,6 @@
   // Resolution Locking State
   let lockedWidth = 1920;
   let lockedHeight = 1080;
-  let isResolutionLocked = false;
 
   // Audio mix controls
   let recordRemoteMics = true;
@@ -743,8 +742,22 @@
   const SCREEN_SHARE_HINT_RE = /\b(?:present(?:ation|ing)?|screen(?:share|sharing)?|sharing|shared|tab|window|display|monitor|desktop)\b/i;
   const DOM_SCREEN_SHARE_HINT_RE = /^(?:presentation|screen\s*(?:share|sharing)?|shared\s+(?:screen|tab|window)|(?:tab|window|desktop)\s+(?:share|sharing))(?:\s*$|\s*[:(—-]|\s+(?:by|from|for)\b)|\b(?:is|are)\s+presenting\b|\b(?:is|are)\s+sharing\s+(?:(?:their|the|a)\s+)?(?:screen|tab|window)\b/i;
   const CAMERA_HINT_RE = /\b(?:camera|webcam)\b/i;
+  const localDisplayTracks = new WeakSet();
   const screenShareHints = new WeakMap();
   const videoProbeChecks = new Map();
+
+  // Remember display-capture tracks even if their preview looks like a self
+  // webcam tile. The existing detector still requires a Meet video or receiver.
+  const mediaDevices = window.navigator?.mediaDevices;
+  const getDisplayMedia = mediaDevices?.getDisplayMedia;
+  if (getDisplayMedia) {
+    mediaDevices.getDisplayMedia = function (...args) {
+      return Reflect.apply(getDisplayMedia, this, args).then(stream => {
+        for (const track of stream.getVideoTracks()) localDisplayTracks.add(track);
+        return stream;
+      });
+    };
+  }
 
   function videoContainsTrack(video, track) {
     try {
@@ -755,7 +768,8 @@
   function getScreenShareEvidence(track, vid = null) {
     let settings = {};
     try { settings = track.getSettings?.() || {}; } catch (_) {}
-    let hint = SCREEN_SHARE_HINT_RE.test(track.label || '') ? 'label' : null;
+    let hint = localDisplayTracks.has(track) ? 'getDisplayMedia' : null;
+    if (!hint && SCREEN_SHARE_HINT_RE.test(track.label || '')) hint = 'label';
     if (!hint && (track.contentHint === 'detail' || track.contentHint === 'text')) hint = 'contentHint';
     if (!hint && settings.displaySurface) hint = 'displaySurface';
     const candidates = [vid, domVideoElements.get(track.id)];
@@ -774,6 +788,8 @@
         const tile = video.closest('[data-participant-id]');
         if (video.closest('[data-self-name]') || (tile && (SELF_MARKER_RE.test(tile.textContent || '') ||
             tile.hasAttribute?.('data-self-name') || tile.querySelector?.('[data-self-name]')))) camera = true;
+        if (tile?.querySelectorAll && !tile.querySelector('[data-participant-id]') &&
+            (participantMetadata.has(tile.getAttribute('data-participant-id')) || extractNameFromTile(tile))) camera = true;
         const labels = [video.getAttribute('aria-label'), video.closest('[aria-label]')?.getAttribute('aria-label'),
           video.closest('[aria-label*="present" i], [aria-label*="screen" i], [aria-label*="sharing" i], [aria-label*="shared" i]')?.getAttribute('aria-label'),
           video.closest('[aria-label*="camera" i], [aria-label*="webcam" i]')?.getAttribute('aria-label')];
@@ -1312,8 +1328,20 @@
   //   • Avatar is an <img src*="googleusercontent"> inside the tile
   //   • [data-self-name] no longer exists in current Meet builds
   const SELF_MARKER_RE = /You're continuously framed|Backgrounds and effects|Backgrounds and visual effects|frame_person|visual_effects/;
+  const PEOPLE_PANEL_SELECTOR = '[data-panel-id="1"], [data-panel-id="5"]';
+  const SPEAKING_MARKER = '[data-is-speaking="true"], [data-speaking="true"], [aria-label="Speaking" i], [aria-label="Currently speaking" i]';
+
+  function hasSpeakingMarker(element) {
+    return element.matches(SPEAKING_MARKER) || !!element.querySelector(SPEAKING_MARKER);
+  }
 
   function extractNameFromTile(tile) {
+    const named = tile.querySelector('[data-participant-name], [data-display-name], [data-self-name]');
+    const exposedName = tile.getAttribute('data-participant-name') || tile.getAttribute('data-display-name') ||
+      named?.getAttribute('data-participant-name') || named?.getAttribute('data-display-name') ||
+      named?.getAttribute('data-self-name') || named?.textContent;
+    if (exposedName && isRealParticipantName(exposedName.trim())) return exposedName.trim();
+
     // First choice: "More options for <Name>" — most reliable name source
     const moreBtn = tile.querySelector('[aria-label^="More options for"], button[aria-label^="More options for"]');
     if (moreBtn) {
@@ -1340,19 +1368,36 @@
     for (const part of parts) {
       // De-duplicate "Satyajit PandaSatyajit Panda" → "Satyajit Panda"
       const half = Math.floor(part.length / 2);
-      if (half > 0 && part.slice(0, half) === part.slice(half)) {
-        const name = part.slice(0, half).trim();
-        if (isRealParticipantName(name) || name.toLowerCase() === 'you') return name;
-      }
+      const name = part.slice(0, half).trim();
+      if (name === part.slice(half).trim() && (isRealParticipantName(name) || name.toLowerCase() === 'you')) return name;
       if (isRealParticipantName(part) || part.toLowerCase() === 'you') return part;
     }
     return '';
   }
 
+  function readPeoplePanel(speakingOnly = false) {
+    const people = [];
+    const rows = [...document.querySelectorAll(PEOPLE_PANEL_SELECTOR)]
+      .flatMap(panel => [...panel.querySelectorAll('[role="listitem"][aria-label]')]);
+    for (const row of rows) {
+      if (speakingOnly && !hasSpeakingMarker(row)) continue;
+      const idNode = row.matches('[data-participant-id]') ? row : row.querySelector('[data-participant-id]');
+      const participantId = idNode?.getAttribute('data-participant-id');
+      const name = row.getAttribute('aria-label').trim();
+      if (participantId && name && name.length <= 100 && !/^(?:spaces|devices)\//.test(name)) {
+        const isSelf = isSelfTile(row) || /\(You\)(?:\s|$)/i.test(`${name} ${row.innerText || ''}`);
+        people.push({ participantId, name, avatarUrl: extractAvatarFromTile(row), isSelf });
+      }
+    }
+    return people;
+  }
+
+  const originalAvatarUrls = new Map();
+
   function extractAvatarFromTile(tile) {
     // Prefer the higher-res image inside the tile if present; Meet ships both
     // s31 (sidebar thumbnail) and s200 (avatar bubble in the main view) variants.
-    const imgs = tile.querySelectorAll('img[src*="googleusercontent"]');
+    const imgs = tile.querySelectorAll('img[src*="googleusercontent"], img[src*="ggpht.com"]');
     if (!imgs.length) return null;
     let best = imgs[0];
     let bestSize = 0;
@@ -1362,13 +1407,20 @@
       if (size > bestSize) { bestSize = size; best = img; }
     });
     // Upgrade the chosen URL to s200 in case only a small variant was present.
-    return best.src.replace(/=s\d+/, '=s200');
+    const original = best.currentSrc || best.src;
+    const preferred = original.replace(/=s\d+/, '=s200');
+    if (original !== preferred) {
+      originalAvatarUrls.delete(preferred);
+      originalAvatarUrls.set(preferred, original);
+      if (originalAvatarUrls.size > 200) originalAvatarUrls.delete(originalAvatarUrls.keys().next().value);
+    }
+    return preferred;
   }
 
   function getMeetTiles() {
     const out = [];
     document.querySelectorAll('[data-participant-id]').forEach(tile => {
-      if (tile.querySelector('[data-participant-id]')) return;
+      if (tile.closest(PEOPLE_PANEL_SELECTOR) || tile.querySelector('[data-participant-id]')) return;
       const name = extractNameFromTile(tile);
       const avatarUrl = extractAvatarFromTile(tile);
       if (!name && !avatarUrl) return;
@@ -1565,9 +1617,11 @@
     const now = Date.now();
     if (!force && now - lastTileScanTime < 1000) return;
     lastTileScanTime = now;
+    const people = readPeoplePanel();
+    people.forEach(rememberParticipant);
     const tiles = getMeetTiles();
     tiles.forEach(rememberParticipant);
-    localParticipantCached = getLocalUserInfo(true, tiles);
+    localParticipantCached = getLocalUserInfo(true, [...tiles, ...people].map(tile => participantMetadata.get(tile.participantId) || tile));
     if (localParticipantCached.avatarUrl) getAvatarImage(localParticipantCached.avatarUrl, true);
 
     // Record *all* visible bindings, including missing metadata and conflicts.
@@ -1733,26 +1787,28 @@
     });
     pruneParticipantTileCache();
     trackCorrelation.clear();
+    currentSpeakerHighlight = null;
+    currentDomSpeakers.clear();
     lastResolveTime.clear();
     localParticipantCached = null;
-    lastTileScanTime = lastLocalResolveTime = lastCorrelationTime = 0;
+    lastTileScanTime = lastLocalResolveTime = lastSpeakerScanTime = lastCorrelationTime = 0;
     if (releaseImages) {
       avatarImageCache.forEach(disposeAvatarImage);
       avatarImageCache.clear();
+      originalAvatarUrls.clear();
     }
   }
 
-  // Helper: check if a computed style color string matches active speaker highlights (blue or green)
-  function isBlueOrGreen(colorStr) {
-    if (!colorStr) return false;
-    const match = colorStr.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
-    if (match) {
-      const r = parseInt(match[1]), g = parseInt(match[2]), b = parseInt(match[3]);
-      // Blue: high blue, lower red (e.g. Google Blue #1a73e8 or Google Light Blue #8ab4f8)
-      const isBlue = (b > 180 && b > r * 1.3 && r < 160);
-      // Green: high green, lower red and blue (e.g. Discord speaking highlight or Meet host green)
-      const isGreen = (g > 150 && g > r * 1.3 && g > b * 1.3 && r < 150 && b < 150);
-      return isBlue || isGreen;
+  function hasSpeakerHighlightColor(value = '') {
+    // Computed shadows may contain several colors. Meet's light blue has
+    // more red than the older saturated blue, but remains distinctly cool.
+    const colors = value.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/g);
+    for (const [, red, green, blue, alpha] of colors) {
+      if (alpha !== undefined && Number(alpha) === 0) continue;
+      const r = Number(red), g = Number(green), b = Number(blue);
+      const isBlue = b > 180 && ((b > r * 1.3 && r < 160) || (g - r >= 20 && b - g >= 30));
+      const isGreen = g > 150 && g > r * 1.3 && g > b * 1.3 && r < 150 && b < 150;
+      if (isBlue || isGreen) return true;
     }
     return false;
   }
@@ -1770,19 +1826,19 @@
       const outlineColor = style.outlineColor;
       const outlineStyle = style.outlineStyle;
       const outlineWidth = parseFloat(style.outlineWidth) || 0;
-      if (outlineWidth > 0 && outlineStyle !== 'none' && isBlueOrGreen(outlineColor)) {
+      if (outlineWidth > 0 && outlineStyle !== 'none' && hasSpeakerHighlightColor(outlineColor)) {
         return true;
       }
       
       const borderColor = style.borderColor;
       const borderStyle = style.borderStyle;
       const borderWidth = parseFloat(style.borderWidth) || 0;
-      if (borderWidth > 0 && borderStyle !== 'none' && isBlueOrGreen(borderColor)) {
+      if (borderWidth > 0 && borderStyle !== 'none' && hasSpeakerHighlightColor(borderColor)) {
         return true;
       }
       
       const boxShadow = style.boxShadow;
-      if (boxShadow && boxShadow !== 'none' && isBlueOrGreen(boxShadow)) {
+      if (boxShadow && boxShadow !== 'none' && hasSpeakerHighlightColor(boxShadow)) {
         return true;
       }
     } catch (_) {}
@@ -1793,10 +1849,11 @@
   function extractNameAndAvatarFromTile(tileEl) {
     if (!tileEl) return null;
     if (tileEl.hasAttribute('data-participant-id')) {
-      const name = extractNameFromTile(tileEl);
+      const participantId = tileEl.getAttribute('data-participant-id');
+      const name = extractNameFromTile(tileEl) || participantMetadata.get(participantId)?.name;
       return name ? {
         name, avatarUrl: extractAvatarFromTile(tileEl),
-        participantId: tileEl.getAttribute('data-participant-id'), isSelf: isSelfTile(tileEl),
+        participantId, isSelf: isSelfTile(tileEl),
       } : null;
     }
     
@@ -1840,13 +1897,11 @@
   }
 
   // Scrapes the DOM for participant tiles highlighted as speaking (excluding local user)
-  function scanActiveSpeakersFromDOM() {
+  function scanActiveSpeakersFromDOM(markedSpeakers) {
     const speakers = [];
     // Get all tiles and filter to only leaf-most tiles (to prevent parent container matching leakage)
     const allTiles = Array.from(document.querySelectorAll('[data-participant-id]'));
-    const tiles = allTiles.filter(tile => !tile.querySelector('[data-participant-id]'));
-    
-    const localInfo = getLocalUserInfo();
+    const tiles = allTiles.filter(tile => !tile.closest(PEOPLE_PANEL_SELECTOR) && !tile.querySelector('[data-participant-id]'));
     
     for (const tile of tiles) {
       // Exclude local self-preview tile to prevent remote audio tracks from correlating to the local user
@@ -1854,16 +1909,13 @@
         continue;
       }
       
-      // Exclude if tile text literally says "You"
-      if (/\bYou\b/i.test(tile.textContent || '')) {
-        continue;
-      }
       
       // Meet paints the active-speaker highlight on the tile itself or a close
       // wrapper — never on deep descendants. Limit getComputedStyle to the tile
       // plus two shallow levels instead of every descendant <div>, which made this
       // O(tiles × divs) twice a second in large meetings.
-      let speaking = isElementSpeaking(tile);
+      const explicitlySpeaking = hasSpeakingMarker(tile);
+      let speaking = explicitlySpeaking || isElementSpeaking(tile);
       if (!speaking) {
         const children = tile.children;
         outer:
@@ -1888,7 +1940,9 @@
           if (isLocalIdentity(info)) {
             continue;
           }
-          speakers.push(info);
+          const speaker = rememberParticipant(info);
+          speakers.push(speaker);
+          if (explicitlySpeaking) markedSpeakers.set(speaker.participantId, speaker);
         }
       }
     }
@@ -2002,7 +2056,9 @@
     ctx.closePath();
     ctx.clip();
     
-    const img = getAvatarImage(avatarUrl);
+    const preferred = getAvatarImage(avatarUrl);
+    const fallback = originalAvatarUrls.get(avatarUrl);
+    const img = preferred || (avatarImageCache.get(avatarUrl)?.complete && fallback ? getAvatarImage(fallback) : null);
     if (img) {
       ctx.drawImage(img, x, y, size, size);
     } else {
@@ -2070,7 +2126,7 @@
     ctx.drawImage(img, sx, sy, drawW, drawH, 0, 0, targetW, targetH);
   }
 
-  function drawVideoFit(ctx, vid, targetW, targetH) {
+  function drawVideoFit(ctx, vid, targetW, targetH, left = 0, top = 0) {
     const videoW = vid.videoWidth || targetW;
     const videoH = vid.videoHeight || targetH;
     
@@ -2091,25 +2147,74 @@
     }
     
     ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.fillRect(left, top, targetW, targetH);
     
-    ctx.drawImage(vid, x, y, drawW, drawH);
+    ctx.drawImage(vid, x + left, y + top, drawW, drawH);
+  }
+
+  function getCameraTiles(session, now) {
+    if (!session?.captureWebcams) return [];
+    if (now >= session.nextCameraScan) {
+      session.nextCameraScan = now + 500;
+      const ownedVideos = new Set(videoProbes.values());
+      session.cameraTiles = [...document.querySelectorAll('video')].flatMap(video => {
+        if (ownedVideos.has(video)) return [];
+        const tile = video.closest('[data-participant-id]');
+        const participantId = tile?.getAttribute('data-participant-id');
+        const track = video.srcObject?.getVideoTracks?.()[0];
+        if (!participantId || !track || !getScreenShareEvidence(track, video).camera) return [];
+        return [{ video, track, tile, participantId }];
+      });
+    }
+    const shown = new Set();
+    const tracks = new Set();
+    return session.cameraTiles.filter(({ video, track, tile, participantId }) => {
+      if (shown.has(participantId) || tracks.has(track.id) ||
+          (!forceNoScreenShare && track.id === screenShareTrack?.id) || track.readyState !== 'live' || track.muted || !track.enabled ||
+          video.readyState < 2 || !video.videoWidth || !video.videoHeight || video.paused ||
+          video.closest('[data-participant-id]') !== tile || tile.getAttribute('data-participant-id') !== participantId ||
+          !videoContainsTrack(video, track)) return false;
+      shown.add(participantId);
+      tracks.add(track.id);
+      return true;
+    });
+  }
+
+  function drawCameraTiles(ctx, cameras, top, height) {
+    const columns = Math.min(cameras.length, Math.ceil(Math.sqrt(cameras.length * lockedWidth / height * 9 / 16)));
+    const rows = Math.ceil(cameras.length / columns);
+    const tileWidth = Math.min(lockedWidth / columns, height / rows * 16 / 9);
+    const tileHeight = tileWidth * 9 / 16;
+    const gap = Math.min(tileHeight * 0.06, 12);
+    for (const [index, { video }] of cameras.entries()) {
+      const row = Math.floor(index / columns);
+      const rowCount = Math.min(columns, cameras.length - row * columns);
+      const x = (lockedWidth - rowCount * tileWidth) / 2 + (index % columns) * tileWidth + gap / 2;
+      const y = top + (height - rows * tileHeight) / 2 + row * tileHeight + gap / 2;
+      drawVideoFit(ctx, video, tileWidth - gap, tileHeight - gap, x, y);
+    }
   }
 
   // ─── Speakers Overlay Composition ──────────────────────────────────────────
+  const SPEAKER_OVERLAY_HOLD_MS = 400;
   const activeSpeakers = new Map();
   const lastResolveTime = new Map(); // trackId -> timestamp
   let localParticipantCached = null;
   let lastLocalResolveTime = 0;
   let lastLocalMicCheckTime = 0;
   const trackCorrelation = new Map(); // trackId -> Map(name -> score)
+  let lastSpeakerScanTime = 0;
   let lastCorrelationTime = 0;
+  let currentSpeakerHighlight = null;
+  const currentDomSpeakers = new Map();
 
   function updateSpeakerCorrelation() {
     const now = Date.now();
     // Correlation must keep running while speaker cards are hidden or paused.
-    if (now - lastCorrelationTime > 500) {
-      lastCorrelationTime = now;
+    if (now - lastSpeakerScanTime >= 200) {
+      lastSpeakerScanTime = now;
+      currentSpeakerHighlight = null;
+      currentDomSpeakers.clear();
       try {
         // Direct media bindings outrank correlation. Continue checking correlated
         // tracks, since Meet can reuse a receiver for another camera-off speaker.
@@ -2124,17 +2229,38 @@
           }
         });
 
-        const domSpeakers = activeTracks.length > 0 ? scanActiveSpeakersFromDOM() : [];
+        const candidates = new Map();
+        if (activeTracks.length > 0) {
+          // Read the roster first so a camera-off tile can inherit its photo.
+          for (const info of readPeoplePanel(true)) {
+            if (!isLocalIdentity(info)) currentDomSpeakers.set(info.participantId, rememberParticipant(info));
+          }
+          const highlightedTiles = scanActiveSpeakersFromDOM(currentDomSpeakers);
+          for (const [id, speaker] of currentDomSpeakers) candidates.set(id, speaker);
+          for (const speaker of highlightedTiles) candidates.set(speaker.participantId, speaker);
+          // Use the visual highlights when all candidates can be accounted for.
+          // If the highlights disagree, retain only the explicit speaking markers.
+          if (candidates.size <= audibleTracks) {
+            for (const [id, speaker] of candidates) currentDomSpeakers.set(id, speaker);
+          }
+        }
 
         // Overlapping speech/highlights cannot tell which track belongs to which
         // tile. Require repeated one-track/one-tile observations before binding.
-        if (audibleTracks === 1 && activeTracks.length === 1 && domSpeakers.length === 1 && localMicVolume <= 0.015) {
-          const trackId = activeTracks[0], speaker = domSpeakers[0];
+        if (audibleTracks === 1 && activeTracks.length === 1 && candidates.size === 1 && localMicVolume <= 0.015) {
+          const trackId = activeTracks[0], speaker = candidates.values().next().value;
+          currentSpeakerHighlight = { trackId, speaker };
+          const identityKey = speaker.participantId || speaker.name;
+          if (!trackCorrelation.get(trackId)?.has(identityKey)) {
+            trackCorrelation.clear();
+            lastCorrelationTime = 0;
+          }
+          // Check visual evidence more frequently than we commit audio mappings.
+          if (now - lastCorrelationTime < 500) return;
+          lastCorrelationTime = now;
           const scores = trackCorrelation.get(trackId) || new Map();
           trackCorrelation.set(trackId, scores);
-          const identityKey = speaker.participantId || speaker.name;
           const nextScore = (scores.get(identityKey) || 0) + 1;
-          scores.clear();
           scores.set(identityKey, nextScore);
           if (nextScore >= 3) {
             const resolvedData = { ...rememberParticipant(speaker), source: 'correlation' };
@@ -2151,9 +2277,10 @@
 
   }
 
-  function renderSpeakersOverlay(ctx) {
+  function renderSpeakersOverlay(ctx, presentationStrip = 0) {
     const now = Date.now();
     scanParticipantTiles();
+    updateSpeakerCorrelation();
     
     // 1. Process local mic volume (cached & throttled to avoid layout thrashing)
     if (localMicVolume > 0.015) {
@@ -2206,6 +2333,11 @@
         // been resolved yet. Otherwise the user sees nothing for remote speakers
         // whose video tile isn't currently rendered (camera off, off-screen, etc).
         // Use the trackId as a stable key so the card stays put while we resolve.
+        // Render a single, unambiguous highlight immediately. Audio routing
+        // still requires the repeated observations in updateSpeakerCorrelation.
+        if (resolved?.source !== 'direct' && currentSpeakerHighlight?.trackId === trackId && localMicVolume <= 0.015) {
+          resolved = currentSpeakerHighlight.speaker;
+        }
         const speakerKey = `track:${trackId}`;
         const displayName = resolved ? resolved.name : 'Speaker';
         const avatarUrl = resolved ? resolved.avatarUrl : null;
@@ -2219,16 +2351,19 @@
       }
     });
     
-    updateSpeakerCorrelation();
-
-    // 3. Filter speakers within 1s decay window
+    // 3. Keep cards visible through short gaps in speech.
     const speakersToShow = [];
+    const unidentifiedSpeakers = [];
     const shownIdentities = new Set();
     activeSpeakers.forEach((speaker, name) => {
-      if (now - speaker.lastSpokenTime < 1000) {
+      if (now - speaker.lastSpokenTime < SPEAKER_OVERLAY_HOLD_MS) {
+        if (!speaker.participantId && speaker.name === 'Speaker') {
+          unidentifiedSpeakers.push(speaker);
+          return;
+        }
         // Several live tracks may belong to one participant. Keep per-track
         // ownership/retirement, while rendering one card for a known identity.
-        const identity = speaker.participantId || (speaker.name === 'Speaker' ? name : speaker.name);
+        const identity = speaker.participantId || speaker.name;
         if (!shownIdentities.has(identity)) {
           shownIdentities.add(identity);
           speakersToShow.push(speaker);
@@ -2237,8 +2372,40 @@
         activeSpeakers.delete(name);
       }
     });
+
+    // Meet can identify who is speaking even when overlapping incoming tracks
+    // cannot be assigned to individual people. Use that evidence for video only.
+    let remainingUnidentified = unidentifiedSpeakers.length;
+    for (const [participantId, speaker] of currentDomSpeakers) {
+      if (remainingUnidentified === 0) break;
+      if (shownIdentities.has(participantId)) continue;
+      speakersToShow.push({ ...speaker, lastSpokenTime: now });
+      remainingUnidentified--;
+    }
+    speakersToShow.push(...unidentifiedSpeakers.slice(0, remainingUnidentified));
     
     if (speakersToShow.length === 0) return;
+
+    if (presentationStrip) {
+      const speakers = speakersToShow.sort((a, b) => b.lastSpokenTime - a.lastSpokenTime).slice(0, 4);
+      const height = presentationStrip;
+      const width = Math.min(height * 4, lockedWidth / speakers.length);
+      const start = (lockedWidth - speakers.length * width) / 2;
+      ctx.save();
+      ctx.fillStyle = '#150d18';
+      ctx.fillRect(0, 0, lockedWidth, height);
+      for (const [index, speaker] of speakers.entries()) {
+        const x = start + index * width;
+        drawAvatar(ctx, x + height * 0.18, height * 0.15, height * 0.7, speaker.name, speaker.avatarUrl, '#d8b4fe', 1);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${Math.max(1, Math.floor(height * 0.32))}px sans-serif`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(speaker.name, x + height, height / 2, width - height * 1.1);
+      }
+      ctx.restore();
+      return;
+    }
     
     // 4. Render vertical cards in a beautiful centered grid with dynamic sizing
     const useCompact = speakersToShow.length > 4;
@@ -2329,19 +2496,17 @@
 
     try {
       let showingScreen = false;
+      let shareTop = 0;
       refreshScreenShareDetection();
+      const cameras = getCameraTiles(activeRecordingSession, now);
+      const speakerStrip = Math.floor(Math.min(lockedHeight * 0.075, lockedWidth / 12));
       if (!forceNoScreenShare && screenShareTrack && screenShareTrack.readyState === 'live') {
         const probeVid = getVideoElementForScreenShare(screenShareTrack.id);
         if (probeVid) {
-          if (!isResolutionLocked) {
-            lockedWidth = probeVid.videoWidth || 1920;
-            lockedHeight = probeVid.videoHeight || 1080;
-            isResolutionLocked = true;
-            canvasElement.width = lockedWidth;
-            canvasElement.height = lockedHeight;
-            postOut('INFO', `Compositor locked resolution to active screenshare: ${lockedWidth}x${lockedHeight}`);
-          }
-          drawVideoFit(canvasCtx, probeVid, lockedWidth, lockedHeight);
+          shareTop = cameras.length ? Math.round(lockedHeight / 4) : speakerStrip;
+          canvasCtx.fillStyle = '#150d18';
+          canvasCtx.fillRect(0, 0, lockedWidth, shareTop);
+          drawVideoFit(canvasCtx, probeVid, lockedWidth, lockedHeight - shareTop, 0, shareTop);
           showingScreen = true;
         }
       }
@@ -2356,13 +2521,12 @@
         }
       }
       
-      // Only render speaker overlays when NO screen share is active. While a
-      // presentation is on screen, the user explicitly does not want speaker
-      // name/avatar cards covering the slides. On the cozy-background fallback,
-      // overlays render normally so viewers still know who's talking.
-      if (!showingScreen) {
-        renderSpeakersOverlay(canvasCtx);
+      if (cameras.length) {
+        drawCameraTiles(canvasCtx, cameras, speakerStrip,
+          (showingScreen ? shareTop : lockedHeight) - speakerStrip);
       }
+      // Keep presentation geometry fixed through pauses in speech.
+      renderSpeakersOverlay(canvasCtx, cameras.length || showingScreen ? speakerStrip : 0);
       
     } catch (err) {
       console.error('[MeetRecorder] Compositor loop error:', err);
@@ -2530,7 +2694,6 @@
       recordingCanvasStream = null;
       canvasElement = null;
       canvasCtx = null;
-      isResolutionLocked = false;
       activeRecordingSession = null;
       // Preparing the next configuration is independent of completion of this
       // saved session. Allocation failure must not suppress its download catalog.
@@ -2665,13 +2828,14 @@
   }
 
   // ─── Recording Pipeline ────────────────────────────────────────────────────
-  async function startRecording(recordingId = currentRecordId) {
+  async function startRecording(recordingId = currentRecordId, captureWebcams = false) {
     if (activeRecordingSession) { postOut('WARN', 'Recording is starting, active or finalizing'); return; }
     if (!recordingId) { postOut('ERROR', 'No recordingId — start aborted'); return; }
     const session = {
       id: recordingId, state: 'starting', outputs: customAudioTracks.map(track => ({
         ...track, targets: Array.from(track.targets || []),
       })),
+      captureWebcams, nextCameraScan: 0, cameraTiles: [],
       recorders: [], main: null, writes: new Set(), kickNodes: [],
       started: false, writeFailed: false, disposed: false,
       activityTimer: null, lossAt: null, lossSeconds: null, startTime: Date.now(),
@@ -2683,7 +2847,6 @@
       clearParticipantIdentities(false);
       scanParticipantTiles(true);
       refreshScreenShareDetection(true);
-      isResolutionLocked = true;
       lockedWidth = 1920;
       lockedHeight = 1080;
       if (!forceNoScreenShare && screenShareTrack?.readyState === 'live') {
@@ -2848,7 +3011,7 @@
           bgImg.src = bgUrl;
           console.log('[MeetRecorder] Loading cozy background from START command');
         }
-        startRecording(recordingId || `rec_${Date.now()}`);
+        startRecording(recordingId || `rec_${Date.now()}`, e.data.captureWebcams === true);
         break;
       case 'STOP':
         stopRecording();
@@ -2912,40 +3075,29 @@
         break;
       case 'STATUS': {
         rescanExistingMediaElements();
-        const participants = [];
-        audioTracks.forEach((track, trackId) => {
-          const pInfo = getParticipantForTrack(trackId);
-          if (pInfo && pInfo.name && !participants.some(p => p.name === pInfo.name)) {
-            participants.push({ name: pInfo.name, avatarUrl: pInfo.avatarUrl });
+        // Audio routing uses display names. Fill missing photos from other
+        // sources without attaching a known namesake's photo to that entry.
+        const participants = new Map();
+        function addParticipant(info) {
+          if (!info?.name) return;
+          const { name, participantId, avatarUrl } = info;
+          const photo = originalAvatarUrls.get(avatarUrl) || avatarUrl || null;
+          const existing = participants.get(name);
+          if (!existing) {
+            participants.set(name, { name, participantId, avatarUrl: photo });
+          } else if (!existing.avatarUrl && photo &&
+              (!existing.participantId || !participantId || existing.participantId === participantId)) {
+            existing.avatarUrl = photo;
           }
-        });
+        }
+        audioTracks.forEach((track, trackId) => addParticipant(getParticipantForTrack(trackId)));
         
         try {
-          const domSpeakers = scanActiveSpeakersFromDOM();
-          domSpeakers.forEach(s => {
-            if (s.name && !participants.some(p => p.name === s.name)) {
-              participants.push({ name: s.name, avatarUrl: s.avatarUrl });
-            }
-          });
+          scanActiveSpeakersFromDOM().forEach(addParticipant);
         } catch (_) {}
 
-        // Also scrape every [data-participant-id] tile so the popup VIP picker
-        // shows everyone visible, even if they haven't spoken yet. Large-meeting
-        // Meet virtualizes tiles to ~3-9 at a time so this list isn't complete,
-        // but it's far better than the empty list we were sending.
-        try {
-          document.querySelectorAll('[data-participant-id]').forEach(tile => {
-            const moreBtn = tile.querySelector('[aria-label^="More options for"]');
-            if (!moreBtn) return;
-            const label = moreBtn.getAttribute('aria-label') || '';
-            const name = label.replace(/^More options for\s+/, '').trim();
-            if (!name || participants.some(p => p.name === name)) return;
-            const imgEl = tile.querySelector('img[src*="googleusercontent"][src*="s200"]')
-                       || tile.querySelector('img[src*="googleusercontent"]');
-            const avatarUrl = imgEl ? imgEl.src.replace(/=s\d+-/, '=s200-').replace(/\?theming$/, '') : null;
-            participants.push({ name, avatarUrl });
-          });
-        } catch (_) {}
+        getMeetTiles().forEach(addParticipant);
+        readPeoplePanel().forEach(addParticipant);
 
         if (isRecording && participantRoutingDirty) rebuildAudioGraph();
         postOut('STATUS_RESPONSE', {
@@ -2960,7 +3112,7 @@
             w:  videoProbes.get(t.id)?.videoWidth  ?? 0,
             h:  videoProbes.get(t.id)?.videoHeight ?? 0,
           })),
-          participants,
+          participants: Array.from(participants.values(), ({ name, avatarUrl }) => ({ name, avatarUrl })),
           recordRemoteMics,
           recordMyMic,
           isRecordingMuted,

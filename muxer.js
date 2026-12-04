@@ -162,7 +162,7 @@
       cancelled();
       const args = ['-y'];
       files.forEach(f => args.push('-i', f.name));
-      args.push('-map', '0:v:0', '-map', '0:a:0');
+      args.push('-map', '0:v:0', '-map', '0:a:0', '-map', '0:s?');
       for (let i = 1; i < files.length; i++) args.push('-map', i + ':a:0');
       args.push('-metadata:s:a:0', 'title=main-mix');
       for (let i = 1; i < files.length; i++) args.push('-metadata:s:a:' + i, 'title=track-' + i);

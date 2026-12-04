@@ -1,5 +1,5 @@
 /**
- * popup.js — UI logic for Meet Budy v1.0.0.
+ * popup.js — UI logic for Meet Budy.
  * Manages recording state, timer, custom audio tracks, VIP selection, and toggles.
  */
 (function () {
@@ -41,8 +41,11 @@
   const cardVoices         = document.getElementById('cardVoices');
   const cardVips           = document.getElementById('cardVips');
   const cardStreams        = document.getElementById('cardStreams');
+  const cardCaptureChat    = document.getElementById('cardCaptureChat');
   
   const toggleMyMic        = document.getElementById('toggleMyMic');
+  const toggleCaptureChat  = document.getElementById('toggleCaptureChat');
+  const toggleCaptureWebcams = document.getElementById('toggleCaptureWebcams');
   const toggleVoices       = document.getElementById('toggleVoices');
   const toggleVips         = document.getElementById('toggleVips');
   const toggleStreams      = document.getElementById('toggleStreams');
@@ -86,6 +89,7 @@
   let audioSourcesCount = 0;
   let timerInterval   = null;
   let startTime       = null;
+  let pausedAt        = null;
   let totalChunks     = 0;
   let sizeMB          = '0.0';
   
@@ -112,13 +116,14 @@
     return [h, m, ss].map(n => String(n).padStart(2, '0')).join(':');
   }
 
-  function startTimer(fromTimestamp = null) {
-    startTime = fromTimestamp || Date.now();
-    if (timerInterval) clearInterval(timerInterval);
-    timerDisplay.textContent = formatTime(Date.now() - startTime);
-    timerInterval = setInterval(() => {
-      timerDisplay.textContent = formatTime(Date.now() - startTime);
-    }, 500);
+  function updateTimer() {
+    stopTimer();
+    if (startTime === null) return;
+    const render = () => {
+      timerDisplay.textContent = formatTime((pausedAt ?? Date.now()) - startTime);
+    };
+    render();
+    if (pausedAt === null) timerInterval = setInterval(render, 500);
   }
 
   function stopTimer() {
@@ -131,6 +136,7 @@
   function resetTimer() {
     stopTimer();
     startTime = null;
+    pausedAt = null;
     timerDisplay.textContent = '00:00:00';
   }
 
@@ -333,13 +339,20 @@
 
   // ─── Dialogs / Modals ────────────────────────────────────────────────────
   function openTrackSettings(trackId) {
-    currentEditingTrackId = trackId;
     const track = audioTracks.find(t => t.id === trackId);
     if (!track) return;
-    
-    modalTrackTitle.textContent = `Edit Audio Track ${trackId}`;
+    currentEditingTrackId = trackId;
+    renderTrackSettings(track);
+    modalTrack.classList.add('visible');
+    chrome.runtime.sendMessage({ type: 'GET_STATUS' });
+  }
+
+  function renderTrackSettings(track) {
+    modalTrackTitle.textContent = `Edit Audio Track ${track.id}`;
     btnDeleteTrack.style.display = audioTracks.length > 1 ? 'inline-block' : 'none';
     
+    const scroller = modalTrackList.parentElement;
+    const scrollTop = scroller?.scrollTop;
     modalTrackList.innerHTML = '';
     
     // 1. Add standard roles
@@ -383,10 +396,10 @@
         saveState();
         renderAudioTracks();
         syncTracksWithTab();
-      });
+      }, p.avatarUrl ?? null);
     });
-    
-    modalTrack.classList.add('visible');
+
+    if (scroller) scroller.scrollTop = scrollTop;
   }
 
   function updateTrackName(track) {
@@ -412,13 +425,29 @@
     }
   }
 
-  function createModalCheckbox(container, labelText, isChecked, onChange) {
+  function createModalCheckbox(container, labelText, isChecked, onChange, avatarUrl) {
     const item = document.createElement('label');
     item.className = 'modal-item';
 
     const label = document.createElement('span');
     label.className = 'label';
     label.textContent = labelText;
+
+    if (avatarUrl !== undefined) {
+      const avatar = document.createElement('span');
+      avatar.className = 'modal-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.textContent = Array.from(labelText.trim())[0]?.toUpperCase() || '?';
+      if (typeof avatarUrl === 'string' && /^https:\/\/(?:[\w-]+\.)*(?:googleusercontent\.com|ggpht\.com)\//i.test(avatarUrl)) {
+        const image = document.createElement('img');
+        image.alt = '';
+        image.referrerPolicy = 'no-referrer';
+        image.addEventListener('error', () => image.remove(), { once: true });
+        image.src = avatarUrl;
+        avatar.appendChild(image);
+      }
+      item.appendChild(avatar);
+    }
 
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
@@ -459,6 +488,7 @@
     cardVoices.classList.toggle('active', toggleVoices.checked);
     cardVips.classList.toggle('active', toggleVips.checked);
     cardStreams.classList.toggle('active', toggleStreams.checked);
+    cardCaptureChat.classList.toggle('active', toggleCaptureChat.checked);
     
     // VOICEs dependency
     if (toggleVoices.checked) {
@@ -532,6 +562,7 @@
       'meetBudyTracks', 'meetBudyVips', 'meetBudyAdvanceMode',
       'meetBudyToggleMyMic', 'meetBudyToggleVoices',
       'meetBudyToggleVips',  'meetBudyToggleStreams',
+      'meetBudyCaptureChat', 'meetBudyCaptureWebcams',
       DISCLAIMER_ACKNOWLEDGED_KEY,
     ];
     chrome.storage.local.get(KEYS, (data) => {
@@ -541,8 +572,10 @@
         toggleAdvanceMode.checked = data.meetBudyAdvanceMode;
       }
 
-      // ── Restore toggle states; Voices & Streams default to ON ──────────
+      // Restore recording preferences.
       toggleMyMic.checked   = data.meetBudyToggleMyMic  ?? false;
+      toggleCaptureChat.checked = data.meetBudyCaptureChat === true;
+      toggleCaptureWebcams.checked = data.meetBudyCaptureWebcams !== false;
       toggleVoices.checked  = data.meetBudyToggleVoices  !== undefined ? data.meetBudyToggleVoices  : true;
       toggleVips.checked    = data.meetBudyToggleVips    ?? false;
       toggleStreams.checked  = data.meetBudyToggleStreams  !== undefined ? data.meetBudyToggleStreams  : true;
@@ -568,26 +601,26 @@
   }
 
   // ─── Recording UI Updates ───────────────────────────────────────────────
-  function enterRecordingUI(existingStartTime = null) {
+  function enterRecordingUI({ startTime: recordedStartTime, isPaused = false, pausedAt: recordedPauseTime }) {
+    startTime = recordedStartTime ?? startTime;
+    pausedAt = isPaused ? recordedPauseTime ?? pausedAt ?? Date.now() : null;
+    isPausedState = isPaused;
     isRecording = true;
+    toggleCaptureChat.disabled = true;
+    toggleCaptureWebcams.disabled = true;
     btnRecord.className = 'btn-record-circle recording';
     btnRecord.title = 'Stop Recording';
     btnRecord.removeAttribute('disabled');
     btnPause.removeAttribute('disabled');
-    
-    if (isPausedState) {
-      svgPause.style.display = 'none';
-      svgResume.style.display = 'block';
-      stopTimer();
-    } else {
-      svgPause.style.display = 'block';
-      svgResume.style.display = 'none';
-      startTimer(existingStartTime);
-    }
+    svgPause.style.display = isPaused ? 'none' : 'block';
+    svgResume.style.display = isPaused ? 'block' : 'none';
+    updateTimer();
   }
 
   function exitRecordingUI() {
     isRecording = false;
+    toggleCaptureChat.disabled = false;
+    toggleCaptureWebcams.disabled = false;
     activeRecordingId = null;
     activeRecordingContextId = null;
     activeRecordingTabId = null;
@@ -598,23 +631,6 @@
     svgPause.style.display = 'block';
     svgResume.style.display = 'none';
     stopTimer();
-  }
-
-  function setIsPausedUI(paused) {
-    isPausedState = paused;
-    if (paused) {
-      svgPause.style.display = 'none';
-      svgResume.style.display = 'block';
-      stopTimer();
-      setMsg('Recording is PAUSED.', 'info');
-    } else {
-      svgPause.style.display = 'block';
-      svgResume.style.display = 'none';
-      if (isRecording) {
-        startTimer(startTime);
-        setMsg('Recording is active.', 'info');
-      }
-    }
   }
 
   // ─── Message Listener (Relay from Tab) ──────────────────────────────────
@@ -662,7 +678,14 @@
       statVoices.textContent = payload.audioSources;
 
       // Sync active participants
-      activeParticipants = payload.participants || [];
+      const participants = payload.participants || [];
+      const rosterChanged = participants.length !== activeParticipants.length || participants.some((p, index) =>
+        p.name !== activeParticipants[index].name || p.avatarUrl !== activeParticipants[index].avatarUrl);
+      activeParticipants = participants;
+      if (rosterChanged && modalTrack.classList.contains('visible')) {
+        const track = audioTracks.find(t => t.id === currentEditingTrackId);
+        if (track) renderTrackSettings(track);
+      }
       renderVipsList(); // re-render to check avatars
 
       // Update checkboxes state from live tab
@@ -678,9 +701,8 @@
         activeRecordingId = payload.recordingId || activeRecordingId;
         activeRecordingContextId = payload.contextId || activeRecordingContextId;
         activeRecordingTabId = payload.tabId ?? activeRecordingTabId;
-        isPausedState = !!payload.isPaused;
-        enterRecordingUI(startTime);
-        setIsPausedUI(isPausedState);
+        enterRecordingUI(payload);
+        setMsg(isPausedState ? 'Recording is PAUSED.' : 'Recording is active.', 'info');
       }
     } else if (type === 'PENDING_COMBINE') {
       loadPendingCombineFromStorage();
@@ -732,9 +754,7 @@
         activeRecordingId = payload.recordingId || activeRecordingId;
         activeRecordingContextId = payload.contextId || activeRecordingContextId;
         activeRecordingTabId = payload.tabId ?? activeRecordingTabId;
-        isPausedState = false;
-        enterRecordingUI(payload.startTime || null);
-        setIsPausedUI(false);
+        enterRecordingUI(payload);
         setMsg(`Recording started.`, 'success');
         break;
 
@@ -742,9 +762,8 @@
         activeRecordingId = payload.recordingId || activeRecordingId;
         activeRecordingContextId = payload.contextId || activeRecordingContextId;
         activeRecordingTabId = payload.tabId ?? activeRecordingTabId;
-        isPausedState = true;
-        enterRecordingUI(payload.startTime || null);
-        setIsPausedUI(true);
+        enterRecordingUI({ ...payload, isPaused: true });
+        setMsg('Recording is PAUSED.', 'info');
         break;
 
       case 'stopped':
@@ -786,6 +805,8 @@
       case 'error':
         setMsg(`❌ ${message || payload.message}`, 'error');
         if (isRecording) exitRecordingUI();
+        toggleCaptureChat.disabled = false;
+        toggleCaptureWebcams.disabled = false;
         resetTimer();
         btnRecord.removeAttribute('disabled');
         break;
@@ -815,8 +836,16 @@
         setMsg('Starting recording…', 'info');
         syncTracksWithTab(); // send final tracks config
         syncVipsWithTab(); // send final VIPs list
-        chrome.runtime.sendMessage({ type: 'START_RECORDING' }, (resp) => {
+        toggleCaptureChat.disabled = true;
+        toggleCaptureWebcams.disabled = true;
+        chrome.runtime.sendMessage({
+          type: 'START_RECORDING',
+          captureChat: toggleCaptureChat.checked,
+          captureWebcams: toggleCaptureWebcams.checked,
+        }, (resp) => {
           if (chrome.runtime.lastError || !resp?.ok) {
+            toggleCaptureChat.disabled = false;
+            toggleCaptureWebcams.disabled = false;
             btnRecord.removeAttribute('disabled');
             setMsg('❌ Could not start recording: ' + (resp?.error || 'make sure Google Meet is open'), 'error');
           }
@@ -955,6 +984,13 @@
     }
 
     // Toggle Switches change listeners
+    toggleCaptureChat.addEventListener('change', () => {
+      syncCardStyles();
+      chrome.storage.local.set({ meetBudyCaptureChat: toggleCaptureChat.checked });
+    });
+    toggleCaptureWebcams.addEventListener('change', () => {
+      chrome.storage.local.set({ meetBudyCaptureWebcams: toggleCaptureWebcams.checked });
+    });
     toggleMyMic.addEventListener('change', () => handleToggleChange('MY_MIC', toggleMyMic));
     toggleVoices.addEventListener('change', () => handleToggleChange('VOICES', toggleVoices));
     toggleVips.addEventListener('change', () => handleToggleChange('VIPS', toggleVips));
@@ -1026,10 +1062,8 @@
           activeRecordingId = resp.recordingId;
           activeRecordingContextId = resp.contextId || null;
           activeRecordingTabId = resp.tabId ?? null;
-          startTime = resp.startTime;
-          isPausedState = !!resp.isPaused;
-          enterRecordingUI(resp.startTime);
-          setIsPausedUI(isPausedState);
+          enterRecordingUI(resp);
+          setMsg(isPausedState ? 'Recording is PAUSED.' : 'Recording is active.', 'info');
         }
         
         setTimeout(() => {

@@ -251,7 +251,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: true });
     return true;
   }
-  if (message.type === 'STATUS' || message.type === 'CHUNK' || message.type === 'AUDIO') {
+  if (message.type === 'STATUS' || message.type === 'CHUNK' || message.type === 'AUDIO' ||
+      (message.type === 'LOG' && tabId !== undefined)) {
     if (tabId && message.type === 'STATUS') {
       tabState.set(tabId, message.payload);
     }

@@ -57,6 +57,7 @@
     }
     body::-webkit-scrollbar { width: 6px; }
     body::-webkit-scrollbar-thumb { background: var(--accent-dim); border-radius: 3px; }
+    body > * { flex-shrink: 0; }
 
     /* ── Top Control Card ─────────────────────────── */
     .top-control-card {
@@ -242,7 +243,7 @@
     .settings-row .hint  { font-size: 10px; color: var(--text-muted); margin-top: 2px; }
     .settings-row .col-text { display: flex; flex-direction: column; }
 
-    /* ── Toggles 2x2 Grid ─────────────────────────── */
+    /* ── Recording Toggle Grid ────────────────────── */
     .grid-cards {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -295,7 +296,6 @@
     .toggle-card.active .card-label {
       color: var(--text-primary);
     }
-
     /* Custom Switch Toggle with Rounded Rect Knob */
     .switch {
       position: relative;
@@ -333,6 +333,14 @@
     .switch input:checked + .slider::before {
       transform: translateX(20px);
       background-color: #ffffff;
+    }
+    .switch input:disabled + .slider {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+    .switch input:focus-visible + .slider {
+      outline: 2px solid var(--accent-bright);
+      outline-offset: 3px;
     }
 
     /* ── Accordions ──────────────────────────────── */
@@ -574,6 +582,22 @@
     }
     .modal-item:hover { background: var(--bg-surface); }
     .modal-item .label { color: var(--text-primary); }
+    .modal-avatar {
+      position: relative;
+      display: grid;
+      place-items: center;
+      flex: 0 0 24px;
+      height: 24px;
+      margin-right: 8px;
+      border-radius: 50%;
+      overflow: hidden;
+      color: var(--text-primary);
+      background: var(--bg-surface);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .modal-avatar + .label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .modal-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
     .modal-item .sub  { color: var(--text-muted); font-size: 10px; }
     .modal-item input[type=checkbox] {
       appearance: none;
@@ -728,6 +752,16 @@
         </div>
         <div class="settings-row">
           <div class="col-text">
+            <label class="label" for="toggleCaptureWebcams">Webcams</label>
+            <span class="hint" id="webcamCaptureHint">Include live cameras, including yours, above screen shares.</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleCaptureWebcams" aria-describedby="webcamCaptureHint" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="settings-row">
+          <div class="col-text">
             <span class="label">Re-inject Recorder</span>
             <span class="hint">Use after Meet reloads if detection stops</span>
           </div>
@@ -759,7 +793,7 @@
     </div>
   </div>
 
-  <!-- ── Toggles 2x2 Grid ────────────────────────────────────── -->
+  <!-- ── Recording Toggle Grid ───────────────────────────────── -->
   <div class="grid-cards">
     <!-- YOUR MIC Card -->
     <div id="cardMyMic" class="toggle-card">
@@ -812,6 +846,19 @@
         <div class="card-label">STREAMs</div>
         <label class="switch">
           <input type="checkbox" id="toggleStreams" />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <div id="cardCaptureChat" class="toggle-card" title="Keep Meet chat open to save subtitles.">
+      <div class="card-icon-wrapper" aria-hidden="true">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><path d="M4 3h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7l-5 3V5a2 2 0 0 1 2-2Zm2 5v2h12V8H6Zm0 4v2h8v-2H6Z"/></svg>
+      </div>
+      <div class="card-right">
+        <label class="card-label" for="toggleCaptureChat">In-call chat</label>
+        <label class="switch">
+          <input type="checkbox" id="toggleCaptureChat" aria-description="Keep Meet chat open to save subtitles." />
           <span class="slider"></span>
         </label>
       </div>
@@ -925,7 +972,7 @@
 
   <footer class="footer">
     <span>Meet Budy - by SeeSatya</span>
-    <span>V1.0.0</span>
+    <span>V1.2.0</span>
   </footer>
 
   <script src="popup.js"></script>

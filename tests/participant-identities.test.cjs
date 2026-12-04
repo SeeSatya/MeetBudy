@@ -55,6 +55,34 @@ function assertIdentity(e, audio, name, url) {
   assert.equal(identity?.avatarUrl, url ? normalized(url) : null);
 }
 
+test('Popup status fills in photos from Meet tiles and the People panel before recording', () => {
+  const e = setup();
+  remote(e, 'Maya Rao', { id: 'maya' });
+  tile(e, 'tile-only', 'Tile Only', { avatar: avatar('tile-only') });
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', '1');
+  for (const [id, name] of [['other-maya', 'Maya Rao'], ['maya', 'Maya Rao'], ['roster-only', 'Roster Only']]) {
+    const row = document.createElement('div');
+    row.setAttribute('role', 'listitem');
+    row.setAttribute('aria-label', name);
+    row.setAttribute('data-participant-id', id);
+    const photo = document.createElement('img');
+    photo.src = avatar(id);
+    row.appendChild(photo);
+    panel.appendChild(row);
+  }
+  document.body.appendChild(panel);
+
+  e.command('STATUS');
+  const { participants } = e.messages.findLast(message => message.event === 'STATUS_RESPONSE').data;
+  const photos = new Map(participants.map(({ name, avatarUrl }) => [name, avatarUrl]));
+  assert.equal(participants.length, 3);
+  assert.equal(photos.get('Maya Rao'), avatar('maya'));
+  assert.equal(photos.get('Tile Only'), avatar('tile-only'));
+  assert.equal(photos.get('Roster Only'), avatar('roster-only'));
+});
+
 test('First capture has modern tile names and preloaded avatars without any speech or compositor tick', async () => {
   let captures = 0, snapshot;
   const e = setup({loadedAvatars: true, onCapture(a) {
@@ -168,6 +196,28 @@ test('An already speaking resolved card updates its avatar instead of freezing t
   assert.equal(visibleCard()?.avatarUrl, null);
   alice.setAvatar(avatar('Alice')); await refresh(e); render(e);
   assert.equal(visibleCard()?.avatarUrl, avatar('Alice', 200));
+  await stop(e);
+});
+
+test('Speaker name and photo stay through a brief pause and disappear after 400 ms of silence', async () => {
+  const e = setup({loadedAvatars: true});
+  const alice = remote(e, 'Alice', {avatar: avatar('Alice')});
+  await start(e);
+  e.a.audioLevels.set(alice.audio.id, 0.2);
+  render(e);
+  e.a.audioLevels.set(alice.audio.id, 0);
+
+  e.advanceTime(399);
+  e.canvasCalls.length = 0;
+  render(e);
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Alice'));
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Alice', 200)));
+
+  e.advanceTime(1);
+  e.canvasCalls.length = 0;
+  render(e);
+  assert.equal(e.canvasCalls.length, 0);
+  assert.equal(card(e, alice.audio), undefined);
   await stop(e);
 });
 
@@ -363,7 +413,10 @@ test('Camera-off correlation requires repeated unambiguous speech and then refre
   const audio = new e.Track('audio'); pc.receive(audio);
   const alice = tile(e, 'alice', 'Alice', {speaking: true}); tile(e, 'bob', 'Bob');
   await start(e); e.a.audioLevels.set(audio.id, 0.2);
-  render(e); e.advanceTime(501); render(e);
+  render(e);
+  assert.equal(card(e, audio)?.name, 'Alice');
+  assert.equal(e.a.audioTrackToParticipant.has(audio.id), false);
+  e.advanceTime(501); render(e);
   assert.equal(e.a.audioTrackToParticipant.has(audio.id), false);
   e.advanceTime(501); render(e); assertIdentity(e, audio, 'Alice', null);
   alice.setAvatar(avatar('Alice')); await refresh(e);
@@ -518,7 +571,7 @@ for (const paused of [false, true]) {
     const e = setup({loadedAvatars: true}), pc = new e.window.RTCPeerConnection();
     pc.connectionState = 'connected';
     const audio = new e.Track('audio'); pc.receive(audio);
-    const alice = tile(e, 'alice', 'Alice', {speaking: true}), bob = tile(e, 'bob', 'Bob');
+    const alice = tile(e, 'alice', 'Alice', {speaking: true}), bob = tile(e, 'bob', 'Bob', {avatar: avatar('Bob')});
     e.command('SET_AUDIO_TRACKS', {list: [
       {id: 1, name: 'Alice', targets: ['Alice']}, {id: 2, name: 'Bob', targets: ['Bob']},
     ]});
@@ -536,15 +589,148 @@ for (const paused of [false, true]) {
       e.a.audioLevels.set(audio.id, 0.2); await refresh(e);
       if (!paused) e.a.state().timerWorker.onmessage({data: 'tick'});
     }
-    assertIdentity(e, audio, 'Bob', null);
+    assertIdentity(e, audio, 'Bob', avatar('Bob'));
     const gain = e.a.trackGainNodes.get(audio.id);
     assert.equal(gain.edges.has(e.a.trackMixers.get(1)), false);
     assert.equal(gain.edges.has(e.a.trackMixers.get(2)), true);
-    assert.equal(e.canvasCalls.some(call => call.name === 'fillText'), false);
-    if (!paused) assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0] === probe));
+    if (paused) {
+      assert.equal(e.canvasCalls.length, 0);
+    } else {
+      const slide = e.canvasCalls.find(call => call.name === 'drawImage' && call.args[0] === probe);
+      const photo = e.canvasCalls.find(call => call.name === 'drawImage' && call.args[0].src === avatar('Bob', 200));
+      assert.ok(slide && photo);
+      assert.ok(photo.args[2] + photo.args[4] <= slide.args[2], 'the round photo fits above the slide');
+      assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Bob'));
+    }
     await stop(e);
   });
 }
+
+for (const panelId of ['1', '5']) test(`People panel ${panelId} fills in a matching media tile's name and photo`, async () => {
+  const e = setup({loadedAvatars: true});
+  const view = remote(e, '', {id: 'maya'});
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', panelId);
+  const row = document.createElement('div');
+  row.setAttribute('role', 'listitem');
+  row.setAttribute('aria-label', 'Maya Rao');
+  row.setAttribute('data-participant-id', 'maya');
+  const photo = document.createElement('img');
+  photo.src = avatar('Maya');
+  row.appendChild(photo);
+  panel.appendChild(row);
+  document.body.appendChild(panel);
+  await start(e);
+  assertIdentity(e, view.audio, 'Maya Rao', avatar('Maya'));
+  panel.remove();
+  await refresh(e);
+  e.a.audioLevels.set(view.audio.id, 0.2);
+  render(e);
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  await stop(e);
+});
+
+test('Meet names repeated with a separating space render once', async () => {
+  const e = setup();
+  const view = remote(e, '', {id: 'maya'});
+  view.el.textContent = 'Maya Rao Maya Rao';
+  await start(e);
+  assertIdentity(e, view.audio, 'Maya Rao', null);
+  await stop(e);
+});
+
+test('Webcams record decoded local and remote tiles alongside a presentation', async () => {
+  const e = setup();
+  const alice = remote(e, 'Alice');
+  const local = new e.Track('video');
+  const preview = tile(e, 'local', 'Jo', {self: true, stream: new e.Stream([local])});
+  const camera = alice.stream.getVideoTracks()[0];
+  alice.media.videoWidth = 1920;
+  alice.media.videoHeight = 1080;
+  alice.pc.receive(camera, alice.stream);
+  const share = new e.Track('video');
+  share.contentHint = 'detail';
+  alice.pc.receive(share);
+  const probe = e.a.videoProbes.get(share.id);
+  probe.videoWidth = 1280;
+  probe.videoHeight = 720;
+  probe.readyState = 4;
+  probe.dispatch('loadedmetadata');
+  e.command('START', {recordingId: 'webcams-while-presenting', captureWebcams: true});
+  await e.settle();
+  const frame = () => {
+    e.canvasCalls.length = 0;
+    e.a.state().timerWorker.onmessage({data: 'tick'});
+    return e.canvasCalls.filter(call => call.name === 'drawImage').map(call => call.args);
+  };
+  const first = frame();
+  const shareTop = probe.videoHeight / 4;
+  const slides = [probe, probe.videoWidth / 8, shareTop, probe.videoWidth * 3 / 4, probe.videoHeight * 3 / 4];
+  assert.deepEqual(first.find(args => args[0] === probe), slides);
+  for (const video of [alice.media, preview.media]) {
+    const cameraTile = first.find(args => args[0] === video);
+    assert.ok(cameraTile);
+    assert.ok(cameraTile[2] + cameraTile[4] <= shareTop, 'camera video stays in the top quarter');
+  }
+  assert.equal(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Alice'), false);
+  camera.muted = true;
+  const single = frame();
+  assert.deepEqual(single.find(args => args[0] === probe), slides);
+  assert.equal(single.some(args => args[0] === alice.media), false);
+  const remaining = single.find(args => args[0] === preview.media);
+  assert.ok(remaining);
+  assert.equal(remaining[1] + remaining[3] / 2, probe.videoWidth / 2);
+  assert.ok(remaining[2] + remaining[4] <= shareTop);
+  camera.muted = false;
+  e.command('FORCE_NO_SCREEN_SHARE', {enabled: true});
+  const grid = frame();
+  assert.ok(grid.some(args => args[0] === alice.media));
+  assert.equal(grid.some(args => args[0] === probe), false);
+  await stop(e);
+
+  e.command('FORCE_NO_SCREEN_SHARE', {enabled: false});
+  e.command('START', {recordingId: 'presentation-with-webcams-off', captureWebcams: false});
+  await e.settle();
+  const shareOnly = frame();
+  assert.equal(shareOnly.some(args => args[0] === alice.media || args[0] === preview.media), false);
+  const fullShare = shareOnly.find(args => args[0] === probe);
+  assert.ok(fullShare);
+  assert.ok(fullShare[2] < shareTop && fullShare[4] > slides[4]);
+  await stop(e);
+});
+
+test('A local display-capture preview in a named participant tile is composed as a share', async () => {
+  let stream;
+  const e = setup({getDisplayMedia: async () => stream});
+  const display = new e.Track('video');
+  display.contentHint = 'motion';
+  stream = new e.Stream([display]);
+  assert.equal(await e.window.navigator.mediaDevices.getDisplayMedia({video: true}), stream);
+  const presenter = tile(e, 'local-share', 'Local Presenter', {self: true, stream});
+  const camera = tile(e, 'webcam', 'Webcam User', {stream: new e.Stream([new e.Track('video')])});
+  presenter.media.videoWidth = 1920;
+  presenter.media.videoHeight = 1080;
+
+  e.command('START', {recordingId: 'local-display-preview', captureWebcams: true});
+  await e.settle();
+  function frame() {
+    e.canvasCalls.length = 0;
+    e.a.state().timerWorker.onmessage({data: 'tick'});
+    return e.canvasCalls.filter(call => call.name === 'drawImage').map(call => call.args);
+  }
+  const shareFrame = frame();
+  assert.deepEqual(shareFrame.find(args => args[0] === presenter.media), [presenter.media, 240, 270, 1440, 810]);
+  assert.ok(shareFrame.some(args => args[0] === camera.media && args[2] + args[4] <= 270));
+  assert.equal(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Local Presenter'), false);
+
+  e.command('FORCE_NO_SCREEN_SHARE', {enabled: true});
+  const cameraOnly = frame();
+  assert.equal(cameraOnly.some(args => args[0] === presenter.media), false);
+  assert.ok(cameraOnly.some(args => args[0] === camera.media));
+  await stop(e);
+});
 
 test('Track retirement and repeated sessions release identity timers, images, scores and cards', async () => {
   const e = setup({loadedAvatars: true}); const alice = remote(e, 'Alice', {avatar: avatar('Alice')});
@@ -625,5 +811,165 @@ test('Join/leave metadata and preloaded avatar caches stay bounded', async () =>
     assert.ok(e.images.filter(img => img.src).length <= 50);
   }
   assert.equal(e.a.participantMetadata.size, 120);
+  await stop(e);
+});
+
+test('The presentation strip shows explicitly marked speakers without assigning ambiguous audio tracks', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  pc.connectionState = 'connected';
+  const tracks = [new e.Track('audio'), new e.Track('audio')];
+  tracks.forEach(track => pc.receive(track));
+  const share = new e.Track('video');
+  share.contentHint = 'detail';
+  pc.receive(share);
+  const probe = e.a.videoProbes.get(share.id);
+  probe.videoWidth = 1280; probe.videoHeight = 720; probe.readyState = 4;
+  probe.dispatch('loadedmetadata');
+
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', '5');
+  document.body.appendChild(panel);
+  const rows = ['Maya Rao', 'Ben Cole', 'Silent Person', 'Local (You)'].map((name, index) => {
+    const row = tile(e, `person-${index}`, name, {avatar: avatar(`person-${index}`)});
+    row.el.setAttribute('role', 'listitem');
+    row.el.setAttribute('aria-label', name);
+    if (index !== 2) row.el.setAttribute('data-is-speaking', 'true');
+    panel.appendChild(row.el);
+    return row;
+  });
+  const mayaTile = tile(e, 'person-0', 'Maya Rao');
+  mayaTile.el.setAttribute('data-is-speaking', 'true');
+  await start(e);
+  e.canvasCalls.length = 0;
+  tracks.forEach(track => e.a.audioLevels.set(track.id, 0.2));
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+
+  const labels = () => e.canvasCalls.filter(call => call.name === 'fillText' && call.args.length === 4).map(call => call.args[0]);
+  assert.deepEqual(labels().sort(), ['Ben Cole', 'Maya Rao']);
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0] === probe));
+  for (const person of ['person-0', 'person-1']) {
+    assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar(person, 200)));
+  }
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+
+  rows[1].el.setAttribute('data-is-speaking', 'false');
+  e.advanceTime(501);
+  e.canvasCalls.length = 0;
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+  assert.deepEqual(labels().sort(), ['Maya Rao', 'Speaker']);
+
+  rows[0].el.setAttribute('data-is-speaking', 'false');
+  mayaTile.el.setAttribute('data-is-speaking', 'false');
+  mayaTile.el.style = {borderStyle: 'solid', borderWidth: '2px', borderColor: 'rgb(26, 115, 232)'};
+  e.advanceTime(501);
+  e.canvasCalls.length = 0;
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+  assert.deepEqual(labels().sort(), ['Maya Rao', 'Speaker']);
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+  await stop(e);
+});
+
+test('A semantic speaking marker and explicit participant name resolve a camera-off card', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio, new e.Stream([audio]));
+  const view = tile(e, 'maya', '', {avatar: avatar('Maya')});
+  view.el.setAttribute('data-display-name', 'Maya Rao');
+  const marker = e.context.document.createElement('span');
+  marker.setAttribute('data-is-speaking', 'true');
+  view.el.appendChild(marker);
+  await start(e);
+  e.a.audioLevels.set(audio.id, 0.2);
+  render(e);
+  assert.equal(card(e, audio)?.name, 'Maya Rao');
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+  await stop(e);
+});
+
+test('A short speech turn with a light-blue highlight draws the name and photo in the next frame', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio);
+  const view = tile(e, 'maya', 'Maya Rao', {avatar: avatar('Maya')});
+  await start(e);
+  render(e);
+
+  view.el.style.boxShadow = 'rgba(0, 0, 0, 0.5) 0px 0px 8px, rgb(168, 199, 250) 0px 0px 0px 2px';
+  e.a.audioLevels.set(audio.id, 0.2);
+  e.advanceTime(200);
+  e.canvasCalls.length = 0;
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+  await stop(e);
+});
+
+test('Two camera-off highlights draw both profiles without assigning either audio track', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const tracks = [new e.Track('audio'), new e.Track('audio')];
+  tracks.forEach(track => pc.receive(track));
+  tile(e, 'maya', 'Maya Rao', {speaking: true, avatar: avatar('Maya')});
+  tile(e, 'ben', 'Ben Cole', {speaking: true, avatar: avatar('Ben')});
+  await start(e);
+  tracks.forEach(track => e.a.audioLevels.set(track.id, 0.2));
+  render(e);
+
+  for (const [name, photo] of [['Maya Rao', 'Maya'], ['Ben Cole', 'Ben']]) {
+    assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === name));
+    assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar(photo, 200)));
+  }
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+  await stop(e);
+});
+
+test('A roster speaking marker can label the video without binding audio when a different tile is highlighted', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio);
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', '5');
+  document.body.appendChild(panel);
+  const maya = tile(e, 'maya', 'Maya Rao', {avatar: avatar('Maya')});
+  maya.el.setAttribute('role', 'listitem');
+  maya.el.setAttribute('aria-label', 'Maya Rao');
+  maya.el.setAttribute('data-is-speaking', 'true');
+  panel.appendChild(maya.el);
+  tile(e, 'ben', 'Ben Cole', {speaking: true});
+  await start(e);
+  e.a.audioLevels.set(audio.id, 0.2);
+
+  for (let i = 0; i < 4; i++) {
+    e.advanceTime(501);
+    render(e);
+  }
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  assert.equal(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Ben Cole'), false);
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+  await stop(e);
+});
+
+test('Speaker cards try the original Meet photo when the resized URL fails', async () => {
+  const e = setup();
+  const original = avatar('Maya');
+  const { audio } = remote(e, 'Maya', {avatar: original});
+  const starting = e.a.startRecording('original-avatar');
+  await e.settle();
+  e.a.avatarImageCache.get(normalized(original)).load(false);
+  await starting;
+  e.a.audioLevels.set(audio.id, 0.2);
+  render(e);
+  const fallback = e.a.avatarImageCache.get(original);
+  assert.equal(fallback.src, original);
+  fallback.load();
+  render(e);
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0] === fallback));
   await stop(e);
 });

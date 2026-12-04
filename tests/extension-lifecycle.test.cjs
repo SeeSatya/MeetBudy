@@ -2,6 +2,63 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { environment, cluster, drain, waitForRun, popup, vm } = require('./fixtures/extension-runtime.cjs');
+
+test('The open audio track picker refreshes participant photos and keeps checked targets', async () => {
+  const e = environment();
+  const ui = await popup(e);
+  const roster = participants => ui.message({ type: 'STATUS_RESPONSE', payload: { participants } });
+  roster([{ name: 'Maya Rao', avatarUrl: null }]);
+  await e.document.get('btnAddTrack').click();
+
+  const list = e.document.get('modalTrackList');
+  const mayaRow = () => list.children.find(row => row.children.some(el => el.textContent === 'Maya Rao'));
+  assert.equal(list.children[0].children[0].textContent, 'EVERYONE (All Voices)');
+  assert.equal(mayaRow().children[0].textContent, 'M');
+  assert.equal(mayaRow().children[0].children.length, 0);
+  const checkbox = mayaRow().children.find(el => el.tagName === 'INPUT');
+  checkbox.checked = true;
+  await checkbox.emit('change', {});
+
+  const photo = 'https://lh3.googleusercontent.com/maya=s31-c';
+  roster([{ name: 'Maya Rao', avatarUrl: photo }]);
+  const avatar = mayaRow().children[0];
+  const image = avatar.children[0];
+  assert.equal(image.src, photo);
+  assert.equal(image.alt, '');
+  assert.equal(mayaRow().children.find(el => el.tagName === 'INPUT').checked, true);
+  await image.emit('error', {});
+  assert.equal(avatar.children.length, 0);
+  assert.equal(avatar.textContent, 'M');
+});
+
+test('A reopened popup restores elapsed recording time from both saved and live status', async () => {
+  const e = environment();
+  await e.page('INJECTED');
+  await e.page('RECORDING_STARTED', { recordingId: 'popup-timer', startTime: e.time.now() });
+  await e.time.advance(65000);
+  await e.page('RECORDING_PAUSED', { recordingId: 'popup-timer' });
+  await e.time.advance(15000);
+
+  const timer = e.document.get('timerDisplay');
+  const restored = await popup(e, { boot: true });
+  assert.equal(timer.textContent, '00:01:05');
+  assert.equal(restored.state().timerInterval, null);
+
+  const liveOnly = await popup(e);
+  timer.textContent = '00:00:00';
+  await e.page('STATUS_RESPONSE', { isRecording: true, isPaused: true });
+  liveOnly.message(e.group.backgroundMessages.findLast(m => m.type === 'STATUS_RESPONSE'));
+  assert.equal(timer.textContent, '00:01:05');
+
+  await e.time.advance(500);
+  await e.page('RECORDING_RESUMED', { recordingId: 'popup-timer' });
+  const running = await popup(e, { boot: true });
+  assert.equal(timer.textContent, '00:01:20');
+  assert.ok(running.state().timerInterval);
+  liveOnly.message(e.group.backgroundMessages.findLast(m => m.type === 'STATUS' && m.payload.state === 'recording'));
+  await e.time.advance(500);
+  assert.equal(timer.textContent, '00:01:21');
+});
 const prefix = 'meetBudyPendingCombine:';
 const getJob = (e, id) => e.group.stored[prefix + encodeURIComponent(id)];
 const liveWorkers = e => e.workers.filter(worker => !worker.terminated);
