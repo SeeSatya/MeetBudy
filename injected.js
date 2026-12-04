@@ -1791,7 +1791,7 @@
     currentDomSpeakers.clear();
     lastResolveTime.clear();
     localParticipantCached = null;
-    lastTileScanTime = lastLocalResolveTime = lastCorrelationTime = 0;
+    lastTileScanTime = lastLocalResolveTime = lastSpeakerScanTime = lastCorrelationTime = 0;
     if (releaseImages) {
       avatarImageCache.forEach(disposeAvatarImage);
       avatarImageCache.clear();
@@ -1799,17 +1799,16 @@
     }
   }
 
-  // Helper: check if a computed style color string matches active speaker highlights (blue or green)
-  function isBlueOrGreen(colorStr) {
-    if (!colorStr) return false;
-    const match = colorStr.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
-    if (match) {
-      const r = parseInt(match[1]), g = parseInt(match[2]), b = parseInt(match[3]);
-      // Blue: high blue, lower red (e.g. Google Blue #1a73e8 or Google Light Blue #8ab4f8)
-      const isBlue = (b > 180 && b > r * 1.3 && r < 160);
-      // Green: high green, lower red and blue (e.g. Discord speaking highlight or Meet host green)
-      const isGreen = (g > 150 && g > r * 1.3 && g > b * 1.3 && r < 150 && b < 150);
-      return isBlue || isGreen;
+  function hasSpeakerHighlightColor(value = '') {
+    // Computed shadows may contain several colors. Meet's light blue has
+    // more red than the older saturated blue, but remains distinctly cool.
+    const colors = value.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/g);
+    for (const [, red, green, blue, alpha] of colors) {
+      if (alpha !== undefined && Number(alpha) === 0) continue;
+      const r = Number(red), g = Number(green), b = Number(blue);
+      const isBlue = b > 180 && ((b > r * 1.3 && r < 160) || (g - r >= 20 && b - g >= 30));
+      const isGreen = g > 150 && g > r * 1.3 && g > b * 1.3 && r < 150 && b < 150;
+      if (isBlue || isGreen) return true;
     }
     return false;
   }
@@ -1827,19 +1826,19 @@
       const outlineColor = style.outlineColor;
       const outlineStyle = style.outlineStyle;
       const outlineWidth = parseFloat(style.outlineWidth) || 0;
-      if (outlineWidth > 0 && outlineStyle !== 'none' && isBlueOrGreen(outlineColor)) {
+      if (outlineWidth > 0 && outlineStyle !== 'none' && hasSpeakerHighlightColor(outlineColor)) {
         return true;
       }
       
       const borderColor = style.borderColor;
       const borderStyle = style.borderStyle;
       const borderWidth = parseFloat(style.borderWidth) || 0;
-      if (borderWidth > 0 && borderStyle !== 'none' && isBlueOrGreen(borderColor)) {
+      if (borderWidth > 0 && borderStyle !== 'none' && hasSpeakerHighlightColor(borderColor)) {
         return true;
       }
       
       const boxShadow = style.boxShadow;
-      if (boxShadow && boxShadow !== 'none' && isBlueOrGreen(boxShadow)) {
+      if (boxShadow && boxShadow !== 'none' && hasSpeakerHighlightColor(boxShadow)) {
         return true;
       }
     } catch (_) {}
@@ -2204,6 +2203,7 @@
   let lastLocalResolveTime = 0;
   let lastLocalMicCheckTime = 0;
   const trackCorrelation = new Map(); // trackId -> Map(name -> score)
+  let lastSpeakerScanTime = 0;
   let lastCorrelationTime = 0;
   let currentSpeakerHighlight = null;
   const currentDomSpeakers = new Map();
@@ -2211,8 +2211,8 @@
   function updateSpeakerCorrelation() {
     const now = Date.now();
     // Correlation must keep running while speaker cards are hidden or paused.
-    if (now - lastCorrelationTime > 500) {
-      lastCorrelationTime = now;
+    if (now - lastSpeakerScanTime >= 200) {
+      lastSpeakerScanTime = now;
       currentSpeakerHighlight = null;
       currentDomSpeakers.clear();
       try {
@@ -2229,29 +2229,38 @@
           }
         });
 
-        let domSpeakers = [];
+        const candidates = new Map();
         if (activeTracks.length > 0) {
           // Read the roster first so a camera-off tile can inherit its photo.
           for (const info of readPeoplePanel(true)) {
             if (!isLocalIdentity(info)) currentDomSpeakers.set(info.participantId, rememberParticipant(info));
           }
-          domSpeakers = scanActiveSpeakersFromDOM(currentDomSpeakers);
-          if (currentDomSpeakers.size === 0 && domSpeakers.length === 1) {
-            const speaker = domSpeakers[0];
-            currentDomSpeakers.set(speaker.participantId, speaker);
+          const highlightedTiles = scanActiveSpeakersFromDOM(currentDomSpeakers);
+          for (const [id, speaker] of currentDomSpeakers) candidates.set(id, speaker);
+          for (const speaker of highlightedTiles) candidates.set(speaker.participantId, speaker);
+          // Use the visual highlights when all candidates can be accounted for.
+          // If the highlights disagree, retain only the explicit speaking markers.
+          if (candidates.size <= audibleTracks) {
+            for (const [id, speaker] of candidates) currentDomSpeakers.set(id, speaker);
           }
         }
 
         // Overlapping speech/highlights cannot tell which track belongs to which
         // tile. Require repeated one-track/one-tile observations before binding.
-        if (audibleTracks === 1 && activeTracks.length === 1 && domSpeakers.length === 1 && localMicVolume <= 0.015) {
-          const trackId = activeTracks[0], speaker = domSpeakers[0];
+        if (audibleTracks === 1 && activeTracks.length === 1 && candidates.size === 1 && localMicVolume <= 0.015) {
+          const trackId = activeTracks[0], speaker = candidates.values().next().value;
           currentSpeakerHighlight = { trackId, speaker };
+          const identityKey = speaker.participantId || speaker.name;
+          if (!trackCorrelation.get(trackId)?.has(identityKey)) {
+            trackCorrelation.clear();
+            lastCorrelationTime = 0;
+          }
+          // Check visual evidence more frequently than we commit audio mappings.
+          if (now - lastCorrelationTime < 500) return;
+          lastCorrelationTime = now;
           const scores = trackCorrelation.get(trackId) || new Map();
           trackCorrelation.set(trackId, scores);
-          const identityKey = speaker.participantId || speaker.name;
           const nextScore = (scores.get(identityKey) || 0) + 1;
-          scores.clear();
           scores.set(identityKey, nextScore);
           if (nextScore >= 3) {
             const resolvedData = { ...rememberParticipant(speaker), source: 'correlation' };

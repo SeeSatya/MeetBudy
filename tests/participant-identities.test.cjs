@@ -889,6 +889,73 @@ test('A semantic speaking marker and explicit participant name resolve a camera-
   await stop(e);
 });
 
+test('A short speech turn with a light-blue highlight draws the name and photo in the next frame', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio);
+  const view = tile(e, 'maya', 'Maya Rao', {avatar: avatar('Maya')});
+  await start(e);
+  render(e);
+
+  view.el.style.boxShadow = 'rgba(0, 0, 0, 0.5) 0px 0px 8px, rgb(168, 199, 250) 0px 0px 0px 2px';
+  e.a.audioLevels.set(audio.id, 0.2);
+  e.advanceTime(200);
+  e.canvasCalls.length = 0;
+  e.a.state().timerWorker.onmessage({data: 'tick'});
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar('Maya', 200)));
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+  await stop(e);
+});
+
+test('Two camera-off highlights draw both profiles without assigning either audio track', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const tracks = [new e.Track('audio'), new e.Track('audio')];
+  tracks.forEach(track => pc.receive(track));
+  tile(e, 'maya', 'Maya Rao', {speaking: true, avatar: avatar('Maya')});
+  tile(e, 'ben', 'Ben Cole', {speaking: true, avatar: avatar('Ben')});
+  await start(e);
+  tracks.forEach(track => e.a.audioLevels.set(track.id, 0.2));
+  render(e);
+
+  for (const [name, photo] of [['Maya Rao', 'Maya'], ['Ben Cole', 'Ben']]) {
+    assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === name));
+    assert.ok(e.canvasCalls.some(call => call.name === 'drawImage' && call.args[0].src === avatar(photo, 200)));
+  }
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+  await stop(e);
+});
+
+test('A roster speaking marker can label the video without binding audio when a different tile is highlighted', async () => {
+  const e = setup({loadedAvatars: true});
+  const pc = new e.window.RTCPeerConnection();
+  const audio = new e.Track('audio');
+  pc.receive(audio);
+  const document = e.context.document;
+  const panel = document.createElement('div');
+  panel.setAttribute('data-panel-id', '5');
+  document.body.appendChild(panel);
+  const maya = tile(e, 'maya', 'Maya Rao', {avatar: avatar('Maya')});
+  maya.el.setAttribute('role', 'listitem');
+  maya.el.setAttribute('aria-label', 'Maya Rao');
+  maya.el.setAttribute('data-is-speaking', 'true');
+  panel.appendChild(maya.el);
+  tile(e, 'ben', 'Ben Cole', {speaking: true});
+  await start(e);
+  e.a.audioLevels.set(audio.id, 0.2);
+
+  for (let i = 0; i < 4; i++) {
+    e.advanceTime(501);
+    render(e);
+  }
+  assert.ok(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Maya Rao'));
+  assert.equal(e.canvasCalls.some(call => call.name === 'fillText' && call.args[0] === 'Ben Cole'), false);
+  assert.equal(e.a.audioTrackToParticipant.size, 0);
+  await stop(e);
+});
+
 test('Speaker cards try the original Meet photo when the resized URL fails', async () => {
   const e = setup();
   const original = avatar('Maya');
